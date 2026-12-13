@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.abspath(".."))
 # -- Project information -----------------------------------------------------
 
 project = "Automation Traverse"
-copyright = "2023, Michael Renken"
+copyright = "2026, Michael Renken"
 author = "Michael Renken"
 
 # The full version, including alpha/beta/rc tags
