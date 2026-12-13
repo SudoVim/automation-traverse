@@ -1,0 +1,154 @@
+import unittest
+from typing import Any, List
+from unittest.mock import MagicMock, create_autospec
+
+from automation_entities.context import Config
+
+from ..asserter import DictAsserter
+from ..emitters import Emitter
+from ..task import Task, TaskSkip, args_from_str
+from .common import ChildTask, SuccessTask
+
+
+class AttrObj:
+    context: Any = None
+
+
+class TestGetConfig(unittest.TestCase):
+    def test_no_config_returns_none(self) -> None:
+        task = SuccessTask()
+        self.assertIsNone(task.get_config("a.b"))
+
+    def test_hit(self) -> None:
+        task = SuccessTask()
+        task.config = Config({"a": {"b": 5}})
+        self.assertEqual(5, task.get_config("a.b"))
+
+    def test_missing_skip_empty_raises(self) -> None:
+        task = SuccessTask()
+        task.config = Config({"a": {}})
+        with self.assertRaises(TaskSkip):
+            task.get_config("a.b")
+
+    def test_missing_skip_empty_false(self) -> None:
+        task = SuccessTask()
+        task.config = Config({"a": {}})
+        self.assertIsNone(task.get_config("a.b", skip_empty=False))
+
+    def test_none_value_skip_empty(self) -> None:
+        task = SuccessTask()
+        task.config = Config({"a": None})
+        with self.assertRaises(TaskSkip):
+            task.get_config("a")
+
+    def test_none_value_skip_empty_false(self) -> None:
+        task = SuccessTask()
+        task.config = Config({"a": None})
+        self.assertIsNone(task.get_config("a", skip_empty=False))
+
+
+class TestAssertDict(unittest.TestCase):
+    def test_wraps_dict(self) -> None:
+        task = SuccessTask()
+        asserter = task.assert_dict({"k": "v"})
+        self.assertIsInstance(asserter, DictAsserter)
+        self.assertEqual({"k": "v"}, asserter.val)
+        self.assertIs(task.context, asserter.context)
+
+
+class TestTeardownHelpers(unittest.TestCase):
+    def test_add_teardown_and_teardown(self) -> None:
+        task = SuccessTask()
+        calls: List[str] = []
+        task.add_teardown(lambda: calls.append("a"))
+        task.add_teardown(lambda: calls.append("b"))
+        task.teardown()
+        self.assertEqual(["b", "a"], calls)
+        self.assertEqual(0, len(task.teardown_stack))
+
+    def test_teardown_to_function(self) -> None:
+        task = SuccessTask()
+        calls: List[str] = []
+
+        def first() -> None:
+            calls.append("first")
+
+        def second() -> None:
+            calls.append("second")
+
+        task.add_teardown(first)
+        task.add_teardown(second)
+        task.teardown_to_function(first)
+        self.assertEqual(["second", "first"], calls)
+        self.assertEqual(0, len(task.teardown_stack))
+
+    def test_teardown_to_function_missing(self) -> None:
+        task = SuccessTask()
+        task.add_teardown(lambda: None)
+        with self.assertRaises(AssertionError) as cm:
+            task.teardown_to_function(lambda: None)
+        self.assertIn("not found", str(cm.exception))
+
+
+class TestPatchAttrs(unittest.TestCase):
+    def test_sets_attrs_and_rewrites_context(self) -> None:
+        task = SuccessTask()
+        obj = AttrObj()
+        other_context = MagicMock()
+        obj.context = other_context
+
+        task.patch_attrs({"presented": 1, "entity": obj})
+        self.assertEqual(1, task.presented)  # type: ignore[attr-defined]
+        self.assertIs(obj, task.entity)  # type: ignore[attr-defined]
+        self.assertIs(task.context, obj.context)
+
+
+class TestClone(unittest.TestCase):
+    def test_clone_copies_args_and_class(self) -> None:
+        task = ChildTask({"shared": 9, "child_only": False})
+        clone = task.clone()
+        self.assertIsInstance(clone, ChildTask)
+        self.assertIsNot(task, clone)
+        self.assertEqual(task.args, clone.args)
+
+
+class TestAddEmitter(unittest.TestCase):
+    def test_adds_to_context(self) -> None:
+        task = SuccessTask()
+        emitter = create_autospec(Emitter, instance=True)
+        task.add_emitter(emitter)
+        self.assertIn(emitter, task.context.emitters)
+
+
+class TestStrRepr(unittest.TestCase):
+    def test_str_with_args(self) -> None:
+        task = SuccessTask({"a": 1, "b": "x"})
+        text = str(task)
+        self.assertTrue(text.startswith("SuccessTask("))
+        self.assertIn("a=1", text)
+        self.assertIn("b='x'", text)
+        self.assertEqual(text, repr(task))
+
+
+class TestArgsFromStr(unittest.TestCase):
+    def test_empty(self) -> None:
+        self.assertEqual({}, args_from_str(""))
+
+    def test_parses_literals(self) -> None:
+        self.assertEqual(
+            {"a": 1, "b": "hi", "c": True, "d": None},
+            args_from_str("a=1,b='hi',c=True,d=None"),
+        )
+
+    def test_invalid_pair(self) -> None:
+        with self.assertRaises(ValueError):
+            args_from_str("novalue")
+
+
+class TestLogResponse(unittest.TestCase):
+    def test_delegates_to_context(self) -> None:
+        task = SuccessTask()
+        emitter = MagicMock()
+        task.add_emitter(emitter)
+        task.log_response({"ok": True})
+        emitter.log_response.assert_called_once_with(task, {"ok": True})

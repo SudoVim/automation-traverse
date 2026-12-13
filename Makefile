@@ -2,7 +2,7 @@
 all: check
 
 .PHONY: check
-check: pyright format-check test
+check: pyright format-check test docs
 
 .PHONY: pyright
 pyright:
@@ -32,3 +32,14 @@ format-check-black:
 .PHONY: test
 test:
 	@uv run py.test --cov=automation_traverse --cov-report=term-missing .
+
+docs/_static:
+	mkdir -p docs/_static
+
+.PHONY: docs
+docs: docs/_static
+	@uv run sphinx-build . docs/build -c docs/
+
+.PHONY: clean-docs
+clean-docs:
+	rm -rf docs/build

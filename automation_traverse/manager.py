@@ -12,8 +12,9 @@ class TaskManager(RunnerGraph):
     tasks while existing ones are running.
 
     .. autoattribute:: trackers
+    .. autoattribute:: queue
 
-    .. automethod:: queue
+    .. automethod:: queue_task
     """
 
     #: mapping of tracker UUID to its tracking object

@@ -76,7 +76,6 @@ class RunnerGraph:
     """
     Object for organizing tasks into a graph.
 
-    .. autoattribute:: tasks
     .. autoattribute:: root
     .. autoattribute:: all_nodes
 
@@ -208,7 +207,7 @@ class RunnerGraph:
                 if self.root.complete:
                     break
 
-            self.finalize()
+            self.finalize(opts)
 
         return success
 
@@ -465,7 +464,7 @@ class RunnerNode:
             self.task.patch_attrs(self.run_attrs)
             self.task.execute_run(debug=opts.debug)
 
-        self.update_status()
+        self.update_status(opts)
         patch_dict(
             self.run_attrs,
             {

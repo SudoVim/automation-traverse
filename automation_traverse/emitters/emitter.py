@@ -55,11 +55,11 @@ class Emitter(Generic[T]):
 
     .. attribute:: tasks
 
-        :var:`T`\\s run under this emitter
+        Ordered mapping of task instances (type ``T``) run under this emitter
 
     .. attribute:: context_level
 
-        `int` context level starting from 0
+        ``int`` context level starting from 0
 
     .. automethod:: subcontext
     .. automethod:: pop_subcontext

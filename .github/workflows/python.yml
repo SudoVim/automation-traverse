@@ -29,3 +29,6 @@ jobs:
 
     - name: Run tests
       run: make test
+
+    - name: Build docs
+      run: make docs
