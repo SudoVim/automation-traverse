@@ -31,6 +31,10 @@ Quick example
     opts.emitters = [TerminalEmitter()]
     RunnerGraph([Hello()]).run(opts)
 
+A process that keeps accepting work while earlier tasks run uses
+:class:`~automation_traverse.manager.TaskManager`. See
+:ref:`automation_traverse-manager`.
+
 Contents
 ========
 

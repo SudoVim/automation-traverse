@@ -30,6 +30,13 @@ opts.emitters = [TerminalEmitter()]
 RunnerGraph([Hello()]).run(opts)
 ```
 
+## Long-running worker
+
+`TaskManager` accepts further tasks while a graph is already running. Submit
+work with `queue_task` and wait on the tracker's `done` event. The Sphinx
+manager page has a worked example: a catalog index task submits one store
+task per page, and the caller waits until each of those tasks has finished.
+
 ## Development
 
 ```bash
