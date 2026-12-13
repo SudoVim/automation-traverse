@@ -8,10 +8,10 @@ manager
 
 .. note::
 
-   :class:`TaskManager` is unfinished work-in-progress.
-   :meth:`TaskManager.queue_task` creates a :class:`TaskTracker` but does **not**
-   place the task on :attr:`TaskManager.queue`. Prefer
-   :class:`automation_traverse.runner.RunnerGraph` for production runs.
+   :meth:`TaskManager.queue_task` places the task on :attr:`TaskManager.queue`
+   and returns a :class:`TaskTracker`. :meth:`TaskManager.start_runner` waits
+   for that queue, runs the graph, and admits further tasks between nodes.
+   Finished nodes are removed with :meth:`RunnerGraph.clean_graph`.
 
 Classes
 =======
