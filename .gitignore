@@ -2,3 +2,5 @@
 **/__pycache__/**
 dist/*
 automation_traverse.egg-info/*
+docs/build/*
+build/*

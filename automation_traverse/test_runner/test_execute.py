@@ -1,0 +1,219 @@
+import unittest
+from typing import List
+from unittest.mock import MagicMock
+
+from ..runner import FinishRun, RunnerGraph, StopRun
+from ..task import RUN_CATASTROPHIC, RUN_FAIL, RUN_SKIP, Task
+from .common import (
+    CatastrophicTask,
+    ChildTask,
+    FailingTask,
+    LeafTask,
+    SkippingTask,
+    make_opts,
+)
+
+
+class TestExecuteOrdering(unittest.TestCase):
+    def test_parent_runs_before_child(self) -> None:
+        order: List[str] = []
+
+        class OrderedParent(Task):
+            DISCOVER = False
+            ARGUMENTS = {"n": 0}
+            PRESENTED_ATTRS = ["token"]
+
+            def setup(self) -> None:
+                order.append("parent-setup")
+                self.token = "tok"
+
+            def run(self) -> None:
+                order.append("parent-run")
+
+        class OrderedChild(OrderedParent):
+            DISCOVER = True
+            ARGUMENTS = {"n": 0}
+
+            def setup(self) -> None:
+                order.append(f"child-setup:{self.token}")
+
+            def run(self) -> None:
+                order.append("child-run")
+
+        graph = RunnerGraph([OrderedChild({"n": 1})])
+        self.assertTrue(graph.run())
+        self.assertEqual(
+            ["parent-setup", "parent-run", "child-setup:tok", "child-run"],
+            order,
+        )
+
+    def test_presented_attrs_via_run_attrs(self) -> None:
+        graph = RunnerGraph([ChildTask({"x": 7, "y": 1})])
+        self.assertTrue(graph.run())
+        # Child setup should have seen parent's presented token.
+        child_nodes = [
+            n for n in graph.all_nodes.values() if isinstance(n.task, ChildTask)
+        ]
+        self.assertEqual(1, len(child_nodes))
+        # After run, task is still the executed instance until reset.
+        self.assertEqual("parent-7", child_nodes[0].task.child_seen)
+
+
+class TestSkipChildrenOnFailure(unittest.TestCase):
+    def test_failed_parent_marks_children_complete(self) -> None:
+        class BadParent(Task):
+            DISCOVER = False
+
+            def run(self) -> None:
+                raise AssertionError("parent fail")
+
+        class Dependent(BadParent):
+            DISCOVER = True
+            ran = False
+
+            def run(self) -> None:
+                type(self).ran = True
+
+        Dependent.ran = False
+        graph = RunnerGraph([Dependent()])
+        self.assertFalse(graph.run())
+        self.assertFalse(Dependent.ran)
+        dep = next(n for n in graph.all_nodes.values() if isinstance(n.task, Dependent))
+        self.assertTrue(dep.complete)
+        self.assertEqual(RUN_FAIL, dep.task.status)
+
+
+class TestFailfast(unittest.TestCase):
+    def test_failfast_raises_finish_run(self) -> None:
+        graph = RunnerGraph([FailingTask()])
+        opts = make_opts(failfast=True)
+        with self.assertRaises(FinishRun):
+            assert graph.root is not None
+            graph.root.execute(opts=opts)
+
+
+class TestCatastrophic(unittest.TestCase):
+    def test_catastrophic_teardown_raises_stop_run(self) -> None:
+        graph = RunnerGraph([CatastrophicTask()])
+        opts = make_opts()
+        with self.assertRaises(StopRun):
+            assert graph.root is not None
+            graph.root.execute(opts=opts)
+
+        node = next(
+            n for n in graph.all_nodes.values() if isinstance(n.task, CatastrophicTask)
+        )
+        self.assertEqual(RUN_CATASTROPHIC, node.task.status)
+
+
+class TestEmitterHooks(unittest.TestCase):
+    def test_start_end_finalize(self) -> None:
+        emitter = MagicMock()
+        graph = RunnerGraph([LeafTask()])
+        opts = make_opts(emitters=[emitter])
+        self.assertTrue(graph.run(opts))
+
+        # Base Task ancestors are skipped; LeafTask should get start/end.
+        start_tasks = [c.args[0] for c in emitter.start_task.call_args_list]
+        end_tasks = [c.args[0] for c in emitter.end_task.call_args_list]
+        self.assertTrue(any(isinstance(t, LeafTask) for t in start_tasks))
+        self.assertTrue(any(isinstance(t, LeafTask) for t in end_tasks))
+        emitter.finalize.assert_called_once_with()
+
+
+class TestCleanResetRerun(unittest.TestCase):
+    def test_reset_and_rerun(self) -> None:
+        order: List[str] = []
+        LeafTask.order = order
+        graph = RunnerGraph([LeafTask()])
+        self.assertTrue(graph.run())
+        self.assertEqual(1, len(order))
+        graph.reset()
+        self.assertTrue(graph.run())
+        self.assertEqual(2, len(order))
+        LeafTask.order = None
+
+    def test_clean_graph_removes_completed(self) -> None:
+        graph = RunnerGraph([LeafTask()])
+        self.assertTrue(graph.run())
+        assert graph.root is not None
+        # Mark complete nodes and clean
+        for node in list(graph.root):
+            node.complete = True
+            node.run_complete = False
+        removed = graph.clean_graph()
+        self.assertGreaterEqual(len(removed), 1)
+        self.assertIsNone(graph.root)
+
+    def test_rerun_failures(self) -> None:
+        calls = {"n": 0}
+
+        class Flaky(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise AssertionError("first fail")
+
+        graph = RunnerGraph([Flaky()])
+        opts = make_opts(rerun_failures=1)
+        self.assertTrue(graph.run(opts))
+        self.assertEqual(2, calls["n"])
+
+    def test_between_tasks_called(self) -> None:
+        between = MagicMock()
+        graph = RunnerGraph([LeafTask()])
+        opts = make_opts(between_tasks=between)
+        self.assertTrue(graph.run(opts))
+        self.assertTrue(between.called)
+
+    def test_skip_is_success_for_run_result(self) -> None:
+        graph = RunnerGraph([SkippingTask()])
+        self.assertTrue(graph.run())
+        node = next(
+            n for n in graph.all_nodes.values() if isinstance(n.task, SkippingTask)
+        )
+        self.assertEqual(RUN_SKIP, node.task.status)
+
+    def test_failure_makes_run_false(self) -> None:
+        graph = RunnerGraph([FailingTask()])
+        self.assertFalse(graph.run())
+
+
+class TestTeardownOutstanding(unittest.TestCase):
+    def test_teardown_outstanding_tears_unrelated_branch(self) -> None:
+        # Build a diamond-ish graph manually:
+        #   base -> branch_a
+        #        -> branch_b
+        # Run branch_a so it's outstanding, then tear down wrt branch_b.
+        class BranchA(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                pass
+
+        class BranchB(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                pass
+
+        graph = RunnerGraph([])
+        node_a = graph.add_task(BranchA())
+        node_b = graph.add_task(BranchB())
+
+        # Both share base Task parent nodes created separately; force a shared
+        # parent by linking manually for this unit test.
+        shared = node_a.parents[0]
+        node_b.parents = [shared]
+        shared.children.append(node_b)
+
+        opts = make_opts()
+        _ = node_a.execute_run(opts=opts)
+        self.assertTrue(node_a.run_complete)
+
+        outstanding = {node_a}
+        remaining = node_b.teardown_outstanding(outstanding, node_b, opts=opts)
+        self.assertFalse(node_a.run_complete)
+        self.assertEqual(set(), remaining)
