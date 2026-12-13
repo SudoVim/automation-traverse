@@ -80,3 +80,7 @@ make docs          # sphinx-build . docs/build -c docs/
 make format-check
 make pyright
 ```
+
+## Docs hosting
+
+`.github/workflows/docs.yml` publishes the Sphinx HTML to Netlify. A pull request gets a preview at `pr-<number>--stalwart-pixie-4a77f5.netlify.app`. That address stays up. Netlify keeps the latest deploy for the preview and deletes older deploys after 30 days. A push to `master` publishes https://stalwart-pixie-4a77f5.netlify.app. The site sends `X-Robots-Tag: noindex`. The site id and auth token are GitHub secrets `NETLIFY_SITE_ID` and `NETLIFY_AUTH_TOKEN`.

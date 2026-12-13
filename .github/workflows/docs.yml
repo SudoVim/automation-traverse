@@ -1,0 +1,106 @@
+name: Docs
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+
+concurrency:
+  group: docs-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.14"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Build docs
+        run: make docs
+
+      - name: Keep the site out of search indexes
+        run: |
+          printf '/*\n  X-Robots-Tag: noindex\n' > docs/build/_headers
+
+      - name: Publish to Netlify
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          npm install --global netlify-cli@25.6.0
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            netlify deploy \
+              --dir docs/build \
+              --no-build \
+              --alias "pr-${PR_NUMBER}" \
+              --message "PR ${PR_NUMBER} ${GIT_SHA}" \
+              --json > deploy.json
+          else
+            netlify deploy \
+              --prod \
+              --dir docs/build \
+              --no-build \
+              --message "master ${GIT_SHA}" \
+              --json > deploy.json
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          data = json.loads(Path("deploy.json").read_text())
+          text = json.dumps(data)
+          urls = re.findall(r"https://[A-Za-z0-9.-]+\.netlify\.app", text)
+          permalink = next((url for url in urls if "--" in url), "")
+          site = ""
+          if permalink:
+              site = permalink.split("--", 1)[1].removesuffix(".netlify.app")
+          number = os.environ.get("PR_NUMBER") or ""
+          preview = f"https://pr-{number}--{site}.netlify.app" if number and site else ""
+          production = f"https://{site}.netlify.app" if site else ""
+          chosen = preview or permalink or (urls[0] if urls else "")
+          Path("preview-url.txt").write_text(chosen)
+          Path("production-url.txt").write_text(production)
+          print(chosen)
+          PY
+
+      - name: Comment the preview URL
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          preview=$(cat preview-url.txt)
+          production=$(cat production-url.txt)
+          marker="<!-- automation-traverse-docs-preview -->"
+          body=$(printf '%s\nDocumentation preview: %s\n\nThis address stays up. Netlify deletes older deploys for it after 30 days and keeps the latest one. Merging publishes %s\n' \
+            "$marker" "$preview" "$production")
+          existing=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.body | contains(\"${marker}\")) | .id" | head -n 1)
+          if [ -n "$existing" ]; then
+            gh api --method PATCH "repos/${REPO}/issues/comments/${existing}" -f body="$body" > /dev/null
+          else
+            gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -f body="$body" > /dev/null
+          fi

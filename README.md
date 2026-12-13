@@ -41,4 +41,6 @@ make check         # format-check + pyright + test (+ docs when wired)
 ```
 
 API docs are built with Sphinx (`docs/conf.py`, root `index.rst`). After
-`make docs`, open `docs/build/index.html`.
+`make docs`, open `docs/build/index.html`. Pull requests publish a preview
+on Netlify, and `master` publishes
+https://stalwart-pixie-4a77f5.netlify.app.
