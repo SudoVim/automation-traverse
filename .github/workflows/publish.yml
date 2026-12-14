@@ -18,6 +18,7 @@ concurrency:
 permissions:
   contents: write
   id-token: write
+  actions: write
 
 jobs:
   publish:
@@ -56,3 +57,14 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}
+
+      # This push uses GITHUB_TOKEN, which does not start the docs workflow.
+      # Dispatch it. publish_ref selects the version prefix; a dispatch with
+      # no input publishes latest from master.
+      - name: Publish docs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag=$(git describe --tags --abbrev=0)
+          gh workflow run docs.yml --ref master -f publish_ref="$tag"
+          gh workflow run docs.yml --ref master

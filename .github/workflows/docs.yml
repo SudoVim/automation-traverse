@@ -5,9 +5,21 @@ on:
   push:
     branches:
       - master
+    tags:
+      - "v*"
+  # The release workflow pushes with GITHUB_TOKEN, which does not start
+  # this workflow. It dispatches here instead. publish_ref selects a
+  # version prefix; an empty value publishes latest.
+  workflow_dispatch:
+    inputs:
+      publish_ref:
+        description: Tag to publish, such as v1.2.3. Leave empty to publish latest.
+        required: false
+        type: string
+        default: ""
 
 concurrency:
-  group: docs-${{ github.event.pull_request.number || github.ref }}
+  group: docs-${{ github.event.pull_request.number || inputs.publish_ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,88 +27,160 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: read
+      id-token: write
       pull-requests: write
     steps:
       - uses: actions/checkout@v7
+        if: github.event_name != 'workflow_dispatch' || inputs.publish_ref == ''
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: actions/checkout@v7
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_ref != ''
+        with:
+          ref: ${{ inputs.publish_ref }}
+
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.14"
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
 
       - name: Install dependencies
         run: uv sync --locked
 
       - name: Build docs
-        run: make docs
-
-      - name: Keep the site out of search indexes
-        run: |
-          printf '/*\n  X-Robots-Tag: noindex\n' > docs/build/_headers
-
-      - name: Publish to Netlify
         env:
-          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
-          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
           EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DISPATCH_REF: ${{ inputs.publish_ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          GIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          npm install --global netlify-cli@25.6.0
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            netlify deploy \
-              --dir docs/build \
-              --no-build \
-              --alias "pr-${PR_NUMBER}" \
-              --message "PR ${PR_NUMBER} ${GIT_SHA}" \
-              --json > deploy.json
-          else
-            netlify deploy \
-              --prod \
-              --dir docs/build \
-              --no-build \
-              --message "master ${GIT_SHA}" \
-              --json > deploy.json
-          fi
-          python3 - <<'PY'
-          import json
-          import os
-          import re
-          from pathlib import Path
+          package=automation-traverse
+          host=https://docs.sudovim.net
 
-          data = json.loads(Path("deploy.json").read_text())
-          text = json.dumps(data)
-          urls = re.findall(r"https://[A-Za-z0-9.-]+\.netlify\.app", text)
-          permalink = next((url for url in urls if "--" in url), "")
-          site = ""
-          if permalink:
-              site = permalink.split("--", 1)[1].removesuffix(".netlify.app")
-          number = os.environ.get("PR_NUMBER") or ""
-          preview = f"https://pr-{number}--{site}.netlify.app" if number and site else ""
-          production = f"https://{site}.netlify.app" if site else ""
-          chosen = preview or permalink or (urls[0] if urls else "")
-          Path("preview-url.txt").write_text(chosen)
-          Path("production-url.txt").write_text(production)
-          print(chosen)
-          PY
+          version_from_project() {
+            sed -n 's/^version = "\([^"]*\)"/\1/p' pyproject.toml | head -n 1
+          }
+
+          # A dispatched release stays on master for the role, and passes
+          # the tag in publish_ref. That name, not github.ref, selects the
+          # version prefix.
+          candidate=""
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            candidate="${DISPATCH_REF:-$REF_NAME}"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            candidate="$REF_NAME"
+          fi
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! printf '%s\n' "$PR_NUMBER" | grep -Eq '^[0-9]+$'; then
+              echo "Pull request number is missing." >&2
+              exit 1
+            fi
+            prefix="${package}/pr/${PR_NUMBER}"
+            version=$(version_from_project)
+            cache_control="public, max-age=60"
+          elif printf '%s\n' "$candidate" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            version="${candidate#v}"
+            prefix="${package}/${version}"
+            cache_control="public, max-age=31536000, immutable"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$DISPATCH_REF" ]; then
+            echo "publish_ref must look like v1.2.3." >&2
+            exit 1
+          elif [ "$REF_TYPE" = "tag" ]; then
+            echo "Release tags must look like v1.2.3." >&2
+            exit 1
+          else
+            version=$(version_from_project)
+            prefix="${package}/latest"
+            cache_control="public, max-age=60"
+          fi
+          if [ -z "$version" ]; then
+            echo "pyproject.toml has no version." >&2
+            exit 1
+          fi
+
+          make docs SPHINXOPTS="-D release=${version} -D html_baseurl=${host}/${prefix}/"
+          printf '%s\n' "$prefix" > docs-prefix.txt
+          printf '%s\n' "$cache_control" > docs-cache-control.txt
+
+      # Roles are created by the PackageDocs stack in SudoVim/infra.
+      # Pull requests get the preview role, which can write only pr/.
+      - name: Configure AWS credentials
+        if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-region: us-east-1
+          role-to-assume: ${{ github.event_name == 'pull_request' && 'arn:aws:iam::557423447832:role/docs-automation-traverse-preview' || 'arn:aws:iam::557423447832:role/docs-automation-traverse' }}
+
+      - name: Publish to docs.sudovim.net
+        if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DISPATCH_REF: ${{ inputs.publish_ref }}
+        run: |
+          set -euo pipefail
+          prefix=$(cat docs-prefix.txt)
+          cache_control=$(cat docs-cache-control.txt)
+          candidate=""
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            candidate="${DISPATCH_REF:-$REF_NAME}"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            candidate="$REF_NAME"
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            expected='^automation-traverse/pr/[0-9]+$'
+          elif printf '%s\n' "$candidate" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            expected='^automation-traverse/[0-9]+\.[0-9]+\.[0-9]+$'
+          else
+            expected='^automation-traverse/latest$'
+          fi
+          if ! printf '%s\n' "$prefix" | grep -Eq "$expected"; then
+            echo "Refusing to publish ${prefix}." >&2
+            exit 1
+          fi
+
+          bucket=$(aws cloudformation describe-stacks \
+            --stack-name PackageDocs \
+            --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" \
+            --output text)
+          distribution=$(aws cloudformation describe-stacks \
+            --stack-name PackageDocs \
+            --query "Stacks[0].Outputs[?OutputKey=='DistributionId'].OutputValue" \
+            --output text)
+          if [ -z "$bucket" ] || [ "$bucket" = "None" ] || [ -z "$distribution" ] || [ "$distribution" = "None" ]; then
+            echo "PackageDocs did not return a bucket and distribution." >&2
+            exit 1
+          fi
+
+          echo "Publishing ${prefix} to s3://${bucket}/${prefix}/"
+          aws s3 sync docs/build "s3://${bucket}/${prefix}/" \
+            --delete \
+            --exclude ".doctrees/*" \
+            --exclude ".buildinfo" \
+            --exclude "*.bak" \
+            --cache-control "$cache_control" \
+            --only-show-errors
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            aws cloudfront create-invalidation \
+              --distribution-id "$distribution" \
+              --paths "/${prefix}/*"
+          fi
 
       - name: Comment the preview URL
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          preview=$(cat preview-url.txt)
-          production=$(cat production-url.txt)
           marker="<!-- automation-traverse-docs-preview -->"
-          body=$(printf '%s\nDocumentation preview: %s\n\nThis address stays up. Netlify deletes older deploys for it after 30 days and keeps the latest one. Merging publishes %s\n' \
-            "$marker" "$preview" "$production")
+          preview="https://docs.sudovim.net/automation-traverse/pr/${PR_NUMBER}/"
+          latest="https://docs.sudovim.net/automation-traverse/latest/"
+          body=$(printf '%s\nDocumentation preview: %s\n\nThis preview is removed after 30 days. Merging publishes %s. A release tag publishes https://docs.sudovim.net/automation-traverse/<version>/.\n' \
+            "$marker" "$preview" "$latest")
           existing=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
             --jq ".[] | select(.body | contains(\"${marker}\")) | .id" | head -n 1)
           if [ -n "$existing" ]; then

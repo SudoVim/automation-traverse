@@ -38,7 +38,7 @@ docs/_static:
 
 .PHONY: docs
 docs: docs/_static
-	@uv run sphinx-build . docs/build -c docs/
+	@uv run sphinx-build . docs/build -c docs/ $(SPHINXOPTS)
 
 .PHONY: clean-docs
 clean-docs:
