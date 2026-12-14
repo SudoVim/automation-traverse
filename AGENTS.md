@@ -21,7 +21,7 @@ Guidance for coding agents working in this repository.
 |------|------|
 | `automation_traverse/task.py` | Task, TaskMeta, gather_debug, args_from_str |
 | `automation_traverse/runner.py` | RunnerGraph, RunnerNode, RunOptions |
-| `automation_traverse/manager.py` | TaskManager (WIP async wrapper) |
+| `automation_traverse/manager.py` | TaskManager (async queue onto a RunnerGraph) |
 | `automation_traverse/asserter.py` | DictAsserter |
 | `automation_traverse/discover.py` | walk_modules / walk_object / walk_tasks |
 | `automation_traverse/context.py` | TraverseContext multiplexes emitters |
@@ -59,10 +59,6 @@ Uses `Context`, `Config`, `Subcontext`, `Entity`, and `patch_dict` from
 
 ## Caveats
 
-- **`TaskManager` is unfinished**: `queue_task` creates a `TaskTracker` but does
-  **not** put the task on `queue`. `find_task` calls `prune_tasks` /
-  `queue.task_done()` before any `get`, which raises `ValueError` unless that
-  is patched. Prefer `RunnerGraph` until the manager is completed.
 - **Base `Task` nodes are skipped** in `RunnerNode.execute_run` /
   `execute_teardown` (`task.__class__ != Task`) to reduce log noise. Graph
   `root` is usually that base ancestor, not the leaf you added.

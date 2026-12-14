@@ -13,6 +13,9 @@ The main workflow is:
 2. Put runnable tasks into a :class:`runner.RunnerGraph`.
 3. Attach one or more :class:`emitters.Emitter` implementations via
    :class:`runner.RunOptions` and call :meth:`runner.RunnerGraph.run`.
+4. For a process that keeps accepting tasks, submit them with
+   :meth:`manager.TaskManager.queue_task` and run
+   :meth:`manager.TaskManager.start_runner`. See :ref:`automation_traverse-manager`.
 
 Parent classes listed by :class:`task.TaskMeta` become graph parents. The base
 :class:`task.Task` node is skipped during execution to avoid empty log spam.

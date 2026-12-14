@@ -8,10 +8,153 @@ manager
 
 .. note::
 
-   :class:`TaskManager` is unfinished work-in-progress.
-   :meth:`TaskManager.queue_task` creates a :class:`TaskTracker` but does **not**
-   place the task on :attr:`TaskManager.queue`. Prefer
-   :class:`automation_traverse.runner.RunnerGraph` for production runs.
+   :meth:`TaskManager.queue_task` places the task on :attr:`TaskManager.queue`
+   and returns a :class:`TaskTracker`. :meth:`TaskManager.start_runner` waits
+   for that queue, runs the graph, and admits further tasks between nodes.
+   Finished nodes are removed with :meth:`RunnerGraph.clean_graph`.
+
+Usage
+=====
+
+A worker process keeps one :class:`TaskManager` for as long as it runs. Other
+code submits a task with :meth:`TaskManager.queue_task` and waits on
+:attr:`TaskTracker.done`. After that event is set, :attr:`TaskTracker.task`
+carries :attr:`~automation_traverse.task.Task.status`, ``error``, and
+``error_text``. A dict passed to :meth:`~automation_traverse.task.Task.log_response`
+is delivered to the emitters on :class:`~automation_traverse.runner.RunOptions`.
+
+:meth:`TaskManager.start_runner` sets ``between_tasks`` on the options it is
+given and runs until it is cancelled. When a node finishes, every task already
+on :attr:`TaskManager.queue` is added to the graph before the next node runs.
+A task can submit that follow-up work itself by calling
+:meth:`TaskManager.queue_task` from ``run``. Each submission is its own run,
+including a second submission of the same class and arguments.
+
+The worker below indexes a catalog. The index task submits one store task per
+page. The caller waits until the index task and those store tasks have
+finished, then reads the stored flag from a small emitter that records
+responses.
+
+.. code-block:: python
+
+   import asyncio
+
+   from automation_traverse.emitters.emitter import Emitter
+   from automation_traverse.emitters.terminal import TerminalEmitter
+   from automation_traverse.manager import TaskManager
+   from automation_traverse.runner import RunOptions
+   from automation_traverse.task import RUN_SUCCESS, Task
+
+   manager = TaskManager()
+
+
+   class ResponseLog(Emitter):
+       """Keep the dict passed to ``Task.log_response``."""
+
+       def __init__(self) -> None:
+           super().__init__()
+           self.responses = {}
+
+       def log_response(self, task, response) -> None:
+           self.responses[task] = response
+
+
+   class StoreEntry(Task):
+       """Persist one catalog entry."""
+
+       DISCOVER = True
+       ARGUMENTS = {"url": "", "published": ""}
+
+       def run(self) -> None:
+           self.log_response({"url": self.args["url"], "stored": True})
+
+
+   class IndexCatalog(Task):
+       """Walk catalog pages and submit one store task per page."""
+
+       DISCOVER = True
+       ARGUMENTS = {"page_limit": 1}
+
+       def run(self) -> None:
+           self.entries = []
+           for page in range(self.args["page_limit"]):
+               self.entries.append(
+                   manager.queue_task(
+                       StoreEntry(
+                           {
+                               "url": f"https://example.com/items/{page}",
+                               "published": "2026-01-01",
+                           }
+                       )
+                   )
+               )
+           self.log_response({"pages": self.args["page_limit"]})
+
+
+   responses = ResponseLog()
+
+
+   async def serve() -> None:
+       opts = RunOptions()
+       opts.emitters = [TerminalEmitter(use_color=False), responses]
+       await manager.start_runner(opts)
+
+
+   async def submit_index() -> None:
+       tracker = manager.queue_task(IndexCatalog({"page_limit": 2}))
+       await tracker.done.wait()
+       if tracker.task.status != RUN_SUCCESS:
+           raise RuntimeError(tracker.task.error_text)
+
+       for entry in tracker.task.entries:
+           await entry.done.wait()
+           if entry.task.status != RUN_SUCCESS:
+               raise RuntimeError(entry.task.error_text)
+           assert responses.responses[entry.task]["stored"] is True
+
+
+   async def main() -> None:
+       runner = asyncio.create_task(serve())
+       await submit_index()
+       runner.cancel()
+       try:
+           await runner
+       except asyncio.CancelledError:
+           pass
+
+
+   if __name__ == "__main__":
+       asyncio.run(main())
+
+A request that names a task by ``module.Class`` can be turned into one of
+those submissions with :func:`~automation_traverse.discover.walk_tasks`. Keep
+only the names the worker should accept, construct the class with the request
+arguments, and queue the instance:
+
+.. code-block:: python
+
+   from automation_traverse.discover import walk_tasks
+
+   def resolve_tasks(prefix: str) -> dict:
+       found = {}
+       allowed = {
+           "tasks.catalog.IndexCatalog",
+           "tasks.catalog.StoreEntry",
+       }
+       for module_path, task_name, task_cls in walk_tasks(prefix):
+           key = ".".join([module_path, task_name])
+           if key in allowed:
+               found[key] = task_cls
+       return found
+
+   catalog = resolve_tasks("tasks")
+   tracker = manager.queue_task(
+       catalog["tasks.catalog.IndexCatalog"]({"page_limit": 2})
+   )
+
+:class:`~automation_traverse.runner.RunOptions` can also set
+``config_filepath`` when the tasks read configuration through
+:meth:`~automation_traverse.task.Task.get_config`.
 
 Classes
 =======
