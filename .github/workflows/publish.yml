@@ -63,10 +63,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # OIDC trusted publishing. PyPI matches this file name (publish.yml)
+      # and the GitHub environment on the job. This job sets none.
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
 
       # This push uses GITHUB_TOKEN, which does not start the docs workflow.
       # Dispatch it. publish_ref selects the version prefix; a dispatch with
