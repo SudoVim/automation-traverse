@@ -13,7 +13,9 @@ manager
    that queue, including tasks submitted while a node is running, and returns
    when the graph is idle. :meth:`TaskManager.start_runner` keeps admitting
    tasks until it is cancelled. Finished nodes are removed with
-   :meth:`RunnerGraph.clean_graph`.
+   :meth:`RunnerGraph.clean_graph`. :meth:`TaskManager.prune_tasks` drops
+   each removed task from the emitters on the
+   :class:`~automation_traverse.runner.RunOptions` the manager ran with.
 
 Usage
 =====

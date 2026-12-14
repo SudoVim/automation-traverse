@@ -2,6 +2,8 @@ import uuid
 from asyncio import Event, Queue, QueueEmpty
 from typing import Any, Dict, Optional, Set
 
+from typing_extensions import override
+
 from automation_traverse.runner import RunnerGraph, RunOptions
 from automation_traverse.task import Task
 
@@ -31,6 +33,7 @@ class TaskManager(RunnerGraph):
 
     _queued_ids: Set[int]
     _trackers_by_task: Dict[int, "TaskTracker"]
+    _run_opts: Optional[RunOptions]
 
     def __init__(self) -> None:
         super().__init__([])
@@ -40,6 +43,20 @@ class TaskManager(RunnerGraph):
         # Ids of tasks taken off the queue and not yet marked done.
         self._queued_ids = set()
         self._trackers_by_task = {}
+        # Emitters from the RunOptions this manager last used to run.
+        self._run_opts = None
+
+    def _remember_run_options(self, opts: Optional[RunOptions]) -> RunOptions:
+        """
+        Keep *opts* so :meth:`prune_tasks` can drop tasks from its emitters.
+        """
+        opts = opts or RunOptions()
+        self._run_opts = opts
+        return opts
+
+    @override
+    def run(self, opts: Optional[RunOptions] = None) -> bool:
+        return super().run(self._remember_run_options(opts))
 
     def queue_task(self, task: Task) -> "TaskTracker":
         """
@@ -110,9 +127,15 @@ class TaskManager(RunnerGraph):
         """
         Remove finished nodes from the graph.
 
+        Each removed node's task, including a parent task removed with it,
+        is dropped from the emitters on the
+        :class:`~automation_traverse.runner.RunOptions` this manager last
+        used to run.
+
         Each removed node that came from :attr:`queue` is marked done on its
         :class:`TaskTracker` and on the queue, once that node is removed.
         """
+        emitters = self._run_opts.emitters if self._run_opts is not None else None
         for node in self.clean_graph():
             task_id = id(node.task)
             tracker = self._trackers_by_task.pop(task_id, None)
@@ -123,6 +146,9 @@ class TaskManager(RunnerGraph):
                 self._queued_ids.remove(task_id)
                 self.queue.task_done()
 
+            for emitter in emitters or []:
+                emitter.drop_task(node.task)
+
     async def run_until_idle(self, opts: Optional[RunOptions] = None) -> None:
         """
         Run every queued task and return when the graph is idle.
@@ -132,7 +158,7 @@ class TaskManager(RunnerGraph):
         :meth:`between_tasks`. A process that stays up for later
         submissions uses :meth:`start_runner`.
         """
-        opts = opts or RunOptions()
+        opts = self._remember_run_options(opts)
         opts.between_tasks = self.between_tasks
         while True:
             self.prune_tasks()
@@ -151,7 +177,7 @@ class TaskManager(RunnerGraph):
         waits until the graph has work, then runs it to completion. A batch
         that should run and then return uses :meth:`run_until_idle`.
         """
-        opts = opts or RunOptions()
+        opts = self._remember_run_options(opts)
         opts.between_tasks = self.between_tasks
         while True:
             await self.find_task()
