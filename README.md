@@ -33,8 +33,10 @@ RunnerGraph([Hello()]).run(RunOptions(emitters=[TerminalEmitter()]))
 `TaskManager.queue_task` admits work and returns a `TaskTracker`.
 `run_until_idle` runs everything queued, including tasks those tasks submit,
 and returns when the graph is idle. Tasks that pass the same parent arguments
-share that parent whatever order the keys were written in, and a child uses
-the parent's context so a presented object stays on the context that created it.
+share that parent whatever order the keys were written in. A child logs
+through the parent's context, so a presented object stays on the context that
+created it, and keeps its own config. Config read through a presented entity
+is the parent's.
 
 ```python
 import asyncio
