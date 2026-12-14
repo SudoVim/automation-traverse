@@ -40,7 +40,17 @@ jobs:
 
       - name: Bump version
         run: |
-          uv run bump2version ${{ inputs.version }}
+          info=$(uv run bump2version --dry-run --list ${{ inputs.version }})
+          old=$(printf '%s\n' "$info" | sed -n 's/^current_version=//p')
+          new=$(printf '%s\n' "$info" | sed -n 's/^new_version=//p')
+          # Commit only after uv lock. bump2version would tag the previous
+          # tree, and uv sync --locked rejects a release whose lockfile
+          # still names the old package version.
+          uv run bump2version --no-commit --no-tag ${{ inputs.version }}
+          uv lock
+          git add pyproject.toml .bumpversion.cfg uv.lock
+          git commit -m "Bump version: ${old} → ${new}"
+          git tag -a "v${new}" -m "Bump version: ${old} → ${new}"
 
       - name: Build package
         run: uv run python -m build
