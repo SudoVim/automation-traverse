@@ -9,4 +9,5 @@ class TestAddEmitter(ContextTestCase):
         emitter = Emitter[Any]()
         self.assertEqual([], self.context.emitters)
         self.context.add_emitter(emitter)
+        self.context.add_emitter(emitter)
         self.assertEqual([emitter], self.context.emitters)

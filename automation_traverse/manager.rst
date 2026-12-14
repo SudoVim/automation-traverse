@@ -9,26 +9,35 @@ manager
 .. note::
 
    :meth:`TaskManager.queue_task` places the task on :attr:`TaskManager.queue`
-   and returns a :class:`TaskTracker`. :meth:`TaskManager.start_runner` waits
-   for that queue, runs the graph, and admits further tasks between nodes.
-   Finished nodes are removed with :meth:`RunnerGraph.clean_graph`.
+   and returns a :class:`TaskTracker`. :meth:`TaskManager.run_until_idle` runs
+   that queue, including tasks submitted while a node is running, and returns
+   when the graph is idle. :meth:`TaskManager.start_runner` keeps admitting
+   tasks until it is cancelled. Finished nodes are removed with
+   :meth:`RunnerGraph.clean_graph`.
 
 Usage
 =====
 
-A worker process keeps one :class:`TaskManager` for as long as it runs. Other
-code submits a task with :meth:`TaskManager.queue_task` and waits on
-:attr:`TaskTracker.done`. After that event is set, :attr:`TaskTracker.task`
-carries :attr:`~automation_traverse.task.Task.status`, ``error``, and
-``error_text``. A dict passed to :meth:`~automation_traverse.task.Task.log_response`
-is delivered to the emitters on :class:`~automation_traverse.runner.RunOptions`.
+Submit a task with :meth:`TaskManager.queue_task`. For a finite batch, await
+:meth:`TaskManager.run_until_idle`. When that call returns, every submission
+from the batch has finished: follow-up tasks queued from ``run`` are included.
+:attr:`TaskTracker.task` then carries
+:attr:`~automation_traverse.task.Task.status`, ``error``, and ``error_text``.
+Awaiting the tracker waits on the same completion as :attr:`TaskTracker.done`.
+A dict passed to :meth:`~automation_traverse.task.Task.log_response` is
+delivered to the emitters on :class:`~automation_traverse.runner.RunOptions`.
 
-:meth:`TaskManager.start_runner` sets ``between_tasks`` on the options it is
-given and runs until it is cancelled. When a node finishes, every task already
-on :attr:`TaskManager.queue` is added to the graph before the next node runs.
-A task can submit that follow-up work itself by calling
+:meth:`TaskManager.run_until_idle` and :meth:`TaskManager.start_runner` both
+set ``between_tasks`` on the options they are given. When a node finishes,
+every task already on :attr:`TaskManager.queue` is added to the graph before
+the next node runs. A task submits that follow-up work by calling
 :meth:`TaskManager.queue_task` from ``run``. Each submission is its own run,
-including a second submission of the same class and arguments.
+including a second submission of the same class and arguments. Children that
+pass the same parent arguments share one parent, whatever order those keys
+were written in, and each child uses that parent's context.
+
+A process that must accept later submissions keeps one :class:`TaskManager`
+and runs :meth:`TaskManager.start_runner` until the process cancels it.
 
 The worker below indexes a catalog. The index task submits one store task per
 page. The caller waits until the index task and those store tasks have
@@ -94,33 +103,19 @@ responses.
    responses = ResponseLog()
 
 
-   async def serve() -> None:
-       opts = RunOptions()
-       opts.emitters = [TerminalEmitter(use_color=False), responses]
-       await manager.start_runner(opts)
-
-
-   async def submit_index() -> None:
+   async def main() -> None:
+       opts = RunOptions(
+           emitters=[TerminalEmitter(use_color=False), responses],
+       )
        tracker = manager.queue_task(IndexCatalog({"page_limit": 2}))
-       await tracker.done.wait()
+       await manager.run_until_idle(opts)
        if tracker.task.status != RUN_SUCCESS:
            raise RuntimeError(tracker.task.error_text)
 
        for entry in tracker.task.entries:
-           await entry.done.wait()
            if entry.task.status != RUN_SUCCESS:
                raise RuntimeError(entry.task.error_text)
            assert responses.responses[entry.task]["stored"] is True
-
-
-   async def main() -> None:
-       runner = asyncio.create_task(serve())
-       await submit_index()
-       runner.cancel()
-       try:
-           await runner
-       except asyncio.CancelledError:
-           pass
 
 
    if __name__ == "__main__":

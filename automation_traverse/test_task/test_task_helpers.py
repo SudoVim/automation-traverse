@@ -90,6 +90,39 @@ class TestTeardownHelpers(unittest.TestCase):
         self.assertIn("not found", str(cm.exception))
 
 
+class TestUseContext(unittest.TestCase):
+    def test_keeps_existing_config_and_adds_missing_keys(self) -> None:
+        holder = SuccessTask()
+        holder.context.config["overridden"] = "kept"
+        holder.context.config["parent_key"] = "kept-parent"
+        child = ChildTask()
+        emitter = MagicMock()
+        child.add_emitter(emitter)
+
+        child.use_context(holder.context)
+
+        self.assertIs(holder.context, child.context)
+        self.assertEqual("kept", child.context.config["overridden"])
+        self.assertEqual("kept-parent", child.context.config["parent_key"])
+        self.assertEqual("child_val", child.context.config["child_key"])
+        self.assertEqual([emitter], holder.context.emitters)
+
+        child.use_context(holder.context)
+        self.assertEqual([emitter], holder.context.emitters)
+
+    def test_fills_a_missing_nested_key(self) -> None:
+        holder = SuccessTask()
+        holder.context.config["db"] = {"host": "kept"}
+
+        class Nested(Task):
+            CONFIG_DEFAULTS = {"db": {"host": "replaced", "port": 5432}}
+
+        nested = Nested()
+        nested.use_context(holder.context)
+        self.assertEqual("kept", holder.context.config["db"]["host"])
+        self.assertEqual(5432, holder.context.config["db"]["port"])
+
+
 class TestPatchAttrs(unittest.TestCase):
     def test_sets_attrs_and_rewrites_context(self) -> None:
         task = SuccessTask()

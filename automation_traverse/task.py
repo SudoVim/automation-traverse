@@ -4,6 +4,7 @@ module pertaining to individual tasks
 
 import ast
 import collections
+import copy
 import datetime
 import pdb
 import traceback
@@ -15,11 +16,13 @@ from typing import (
     List,
     Literal,
     Mapping,
+    MutableMapping,
     Optional,
     Set,
     Tuple,
     Type,
     Union,
+    cast,
 )
 
 from automation_entities.context import (
@@ -147,7 +150,8 @@ class Task(metaclass=TaskMeta):
 
     The :attr:`ARGUMENTS` attribute should be a flat ``dict`` mapping argument
     keys to argument types. Each value should only be a numerical, boolean,
-    string, or None type.
+    string, or None type. A parent shared by several children is chosen by
+    that parent's class and argument values, in any key order.
 
     The :attr:`CONFIG_DEFAULTS` attribute defines configuration values that
     are required to run this task with their associated default values. This
@@ -157,7 +161,8 @@ class Task(metaclass=TaskMeta):
     the :meth:`setup` method. When running tasks as a graph, each parent node
     will be run in turn, and its presented attributes will be transferred to
     its child nodes. In this way, we can retain the work done by the parent
-    node during its setup.
+    node during its setup. The child uses that parent's context, so a
+    presented object stays on the context that created it.
 
     .. autoattribute:: args
     .. autoattribute:: teardown_stack
@@ -178,6 +183,7 @@ class Task(metaclass=TaskMeta):
     .. automethod:: add_teardown
     .. automethod:: teardown_to_function
     .. automethod:: add_emitter
+    .. automethod:: use_context
     .. automethod:: patch_attrs
     .. automethod:: execute_run
     .. automethod:: execute_teardown
@@ -329,9 +335,36 @@ class Task(metaclass=TaskMeta):
         """
         self.context.add_emitter(emitter)
 
+    def use_context(self, context: TraverseContext["Task"]) -> None:
+        """
+        Log and configure this task on *context*.
+
+        Emitters already attached to this task are added to *context*.
+        Keys in :attr:`CONFIG_DEFAULTS` that *context* does not already
+        have are copied over. Keys *context* already has are left as they
+        are, including values loaded from a config file.
+
+        The runner calls this so a child uses the parent context that
+        created the presented entities. :meth:`patch_attrs` then points
+        those entities at the same context.
+        """
+        if self.context is context:
+            return
+
+        for emitter in self.context.emitters:
+            context.add_emitter(emitter)
+
+        _fill_missing(context.config, self.CONFIG_DEFAULTS)
+        self.context = context
+
     def patch_attrs(self, new_attrs: TaskAttributes) -> None:
         """
         patch instance's attrs with *new_attrs*
+
+        When a value has a ``context`` attribute, that attribute is set to
+        this task's :attr:`context`. The runner points a child at its
+        parent's context before calling this, so a browser opened in the
+        parent's :meth:`setup` stays on the context that opened it.
         """
         for name, attr in new_attrs.items():
             if hasattr(attr, "context"):
@@ -453,6 +486,21 @@ class Task(metaclass=TaskMeta):
     @override
     def __repr__(self) -> str:
         return self.__str__()
+
+
+def _fill_missing(dest: MutableMapping[Any, Any], defaults: Mapping[Any, Any]) -> None:
+    """Copy keys from *defaults* that *dest* does not already have."""
+    for key, value in defaults.items():
+        if key not in dest:
+            dest[key] = copy.deepcopy(value)
+            continue
+
+        current: Any = dest[key]
+        if isinstance(value, dict) and isinstance(current, dict):
+            _fill_missing(
+                cast("MutableMapping[Any, Any]", current),
+                cast("Mapping[Any, Any]", value),
+            )
 
 
 def args_from_str(string: str) -> TaskAttributes:

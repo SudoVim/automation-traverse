@@ -18,7 +18,9 @@ from .task import RUN_CATASTROPHIC, RUN_SKIP, RUN_SUCCESS, Task
 
 class RunOptions:
     """
-    Options describing a run
+    Options describing a run.
+
+    Each attribute below can be passed as a keyword to the constructor.
 
     .. autoattribute:: random_order
     .. autoattribute:: config_filepath
@@ -50,14 +52,24 @@ class RunOptions:
     #: function to call whenever a task completes execution
     between_tasks: Optional[Callable[[], None]]
 
-    def __init__(self) -> None:
-        self.random_order = False
-        self.config_filepath = None
-        self.emitters = None
-        self.debug = False
-        self.failfast = False
-        self.rerun_failures = None
-        self.between_tasks = None
+    def __init__(
+        self,
+        *,
+        random_order: bool = False,
+        config_filepath: Optional[str] = None,
+        emitters: Optional[List[Emitter[Task]]] = None,
+        debug: bool = False,
+        failfast: bool = False,
+        rerun_failures: Optional[int] = None,
+        between_tasks: Optional[Callable[[], None]] = None,
+    ) -> None:
+        self.random_order = random_order
+        self.config_filepath = config_filepath
+        self.emitters = emitters
+        self.debug = debug
+        self.failfast = failfast
+        self.rerun_failures = rerun_failures
+        self.between_tasks = between_tasks
 
 
 class StopRun(Exception):
@@ -257,9 +269,16 @@ class RunnerNode:
     @staticmethod
     def generate_key(task: Task) -> str:
         """
-        Generate key representing this node
+        Generate a key representing this node.
+
+        Argument names are sorted. Two tasks with the same class and the
+        same argument values share a key whatever order those keys were
+        given in, so children that name one parent build one parent node.
         """
-        return f"{task.__class__.__module__}.{task}"
+        arg_str = ",".join(
+            f"{key}={repr(value)}" for key, value in sorted(task.args.items())
+        )
+        return f"{task.__class__.__module__}.{task.__class__.__name__}({arg_str})"
 
     def __init__(self, task: Task, parents: List["RunnerNode"]) -> None:
         self.task = task
@@ -452,6 +471,10 @@ class RunnerNode:
         # There's really nothing to execute with the base class. Save us some
         # spam by skipping it.
         if self.task.__class__ != Task:
+            shared_context = self._shared_parent_context()
+            if shared_context is not None:
+                self.task.use_context(shared_context)
+
             if opts.config_filepath is not None:
                 self.task.set_config_filepath(opts.config_filepath)
 
@@ -473,6 +496,29 @@ class RunnerNode:
             },
         )
         return outstanding_nodes
+
+    def _shared_parent_context(self) -> Optional[Any]:
+        """
+        Context shared by the parents that actually run.
+
+        The base :class:`Task` node is skipped during execution, so its
+        context never owns presented entities. When every real parent
+        already uses one context, the child uses it too.
+        """
+        contexts = [
+            parent.task.context
+            for parent in self.parents
+            if parent.task.__class__ is not Task
+        ]
+        if not contexts:
+            return None
+
+        first = contexts[0]
+        for context in contexts[1:]:
+            if context is not first:
+                return None
+
+        return first
 
     def save_the_children(
         self,
@@ -549,7 +595,8 @@ class RunnerNode:
                 for emitter in opts.emitters or []:
                     emitter.start_task(self.task)
 
-                # Patch our attrs back so we get our context back.
+                # Presented entities log on this task's context. A child
+                # already adopted its parent's context in execute_run.
                 self.task.patch_attrs(self.run_attrs)
                 self.task.execute_teardown(debug=opts.debug)
                 for emitter in opts.emitters or []:

@@ -27,13 +27,12 @@ Quick example
         def run(self):
             self.context.log_info("hello from traverse")
 
-    opts = RunOptions()
-    opts.emitters = [TerminalEmitter()]
-    RunnerGraph([Hello()]).run(opts)
+    RunnerGraph([Hello()]).run(RunOptions(emitters=[TerminalEmitter()]))
 
-A process that keeps accepting work while earlier tasks run uses
-:class:`~automation_traverse.manager.TaskManager`. See
-:ref:`automation_traverse-manager`.
+A process that queues tasks and waits until they finish uses
+:meth:`~automation_traverse.manager.TaskManager.run_until_idle`.
+:meth:`~automation_traverse.manager.TaskManager.start_runner` keeps accepting
+work until it is cancelled. See :ref:`automation_traverse-manager`.
 
 Contents
 ========
