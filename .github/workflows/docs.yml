@@ -43,7 +43,12 @@ jobs:
           python-version: "3.14"
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: |
+          # A version publish checks out the release tag. Refresh the
+          # lockfile first so a tag whose project version moved still
+          # installs, then require that lock.
+          uv lock
+          uv sync --locked
 
       - name: Build docs
         env:
