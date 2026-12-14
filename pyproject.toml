@@ -23,6 +23,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/SudoVim/automation-traverse"
+Documentation = "https://docs.sudovim.net/automation-traverse/latest/"
 Issues = "https://github.com/SudoVim/automation-traverse/issues"
 
 [dependency-groups]

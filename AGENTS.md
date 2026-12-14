@@ -79,4 +79,12 @@ make pyright
 
 ## Docs hosting
 
-`.github/workflows/docs.yml` publishes the Sphinx HTML to Netlify. A pull request gets a preview at `pr-<number>--stalwart-pixie-4a77f5.netlify.app`. That address stays up. Netlify keeps the latest deploy for the preview and deletes older deploys after 30 days. A push to `master` publishes https://stalwart-pixie-4a77f5.netlify.app. The site sends `X-Robots-Tag: noindex`. The site id and auth token are GitHub secrets `NETLIFY_SITE_ID` and `NETLIFY_AUTH_TOKEN`.
+`.github/workflows/docs.yml` builds the Sphinx HTML and syncs it to the `PackageDocs` stack in `SudoVim/infra`, served at `https://docs.sudovim.net`.
+
+- `master` publishes `https://docs.sudovim.net/automation-traverse/latest/`.
+- A tag `v<major>.<minor>.<patch>` publishes `https://docs.sudovim.net/automation-traverse/<version>/` and leaves older versions in place.
+- The release workflow dispatches those two publishes after it pushes the tag. That push uses `GITHUB_TOKEN`, and GitHub does not start other workflows from that token, so the tag push by itself does not update the site. `workflow_dispatch` input `publish_ref` (`v1.2.3`) selects the version prefix. An empty input publishes `latest`.
+- A pull request from this repository publishes `https://docs.sudovim.net/automation-traverse/pr/<number>/`. That prefix expires after 30 days and sends `X-Robots-Tag: noindex`. `latest` and release pages do not.
+- `master` and release tags assume `arn:aws:iam::557423447832:role/docs-automation-traverse`. Pull requests assume `arn:aws:iam::557423447832:role/docs-automation-traverse-preview`, which can write only the `pr/` prefix. The bucket name and distribution id come from the `PackageDocs` stack outputs.
+- Dependabot and pull requests from forks still build the docs. They skip the publish. The workflow does not read `NETLIFY_SITE_ID` or `NETLIFY_AUTH_TOKEN`.
+- Do not bump the package version for a docs-host change. The site has to exist before this workflow can publish; a missing role fails the job.

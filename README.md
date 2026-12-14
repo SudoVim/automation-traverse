@@ -48,6 +48,10 @@ make check         # format-check + pyright + test (+ docs when wired)
 ```
 
 API docs are built with Sphinx (`docs/conf.py`, root `index.rst`). After
-`make docs`, open `docs/build/index.html`. Pull requests publish a preview
-on Netlify, and `master` publishes
-https://stalwart-pixie-4a77f5.netlify.app.
+`make docs`, open `docs/build/index.html`.
+Pull requests from this repository publish a preview at
+https://docs.sudovim.net/automation-traverse/pr/<number>/.
+That preview is removed after 30 days.
+`master` publishes https://docs.sudovim.net/automation-traverse/latest/.
+A release tag `v<version>` publishes
+https://docs.sudovim.net/automation-traverse/<version>/.
