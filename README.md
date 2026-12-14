@@ -25,17 +25,35 @@ class Hello(Task):
     def run(self):
         self.context.log_info("hello from traverse")
 
-opts = RunOptions()
-opts.emitters = [TerminalEmitter()]
-RunnerGraph([Hello()]).run(opts)
+RunnerGraph([Hello()]).run(RunOptions(emitters=[TerminalEmitter()]))
 ```
 
-## Long-running worker
+## Queued tasks
 
-`TaskManager` accepts further tasks while a graph is already running. Submit
-work with `queue_task` and wait on the tracker's `done` event. The Sphinx
+`TaskManager.queue_task` admits work and returns a `TaskTracker`.
+`run_until_idle` runs everything queued, including tasks those tasks submit,
+and returns when the graph is idle. Tasks that pass the same parent arguments
+share that parent whatever order the keys were written in, and a child uses
+the parent's context so a presented object stays on the context that created it.
+
+```python
+import asyncio
+
+from automation_traverse.manager import TaskManager
+from automation_traverse.runner import RunOptions
+from automation_traverse.emitters.terminal import TerminalEmitter
+
+async def main():
+    manager = TaskManager()
+    manager.queue_task(Hello())
+    await manager.run_until_idle(RunOptions(emitters=[TerminalEmitter()]))
+
+asyncio.run(main())
+```
+
+`start_runner` keeps that loop running until it is cancelled. The Sphinx
 manager page has a worked example: a catalog index task submits one store
-task per page, and the caller waits until each of those tasks has finished.
+task per page, and `run_until_idle` returns after those tasks have finished.
 
 ## Development
 

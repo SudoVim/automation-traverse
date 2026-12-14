@@ -9,7 +9,12 @@ Guidance for coding agents working in this repository.
   direct base class a **parent** (`Task.PARENTS` via `TaskMeta`). Parents run
   before children.
 - **PRESENTED_ATTRS**: attribute names produced in parent `setup` and copied to
-  children through `RunnerNode.run_attrs` / `Task.patch_attrs`.
+  children through `RunnerNode.run_attrs` / `Task.patch_attrs`. A child uses
+  that parent's context, so a presented entity stays on the context that
+  created it.
+- **Node identity**: `RunnerNode.generate_key` sorts argument names. The same
+  class and argument values share one parent whatever order the keys were
+  written in.
 - **Runlevels / teardown**: a node’s runlevel stays up until teardown. When
   switching branches, `teardown_outstanding` tears down unrelated ancestors.
 - **Status** (`Task.status`): `RUN_SKIP`, `RUN_SUCCESS`, `RUN_FAIL`,

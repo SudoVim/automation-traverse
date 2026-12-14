@@ -2,7 +2,7 @@ import unittest
 from typing import List
 from unittest.mock import MagicMock
 
-from ..runner import FinishRun, RunnerGraph, StopRun
+from ..runner import FinishRun, RunnerGraph, RunOptions, StopRun
 from ..task import RUN_CATASTROPHIC, RUN_FAIL, RUN_SKIP, Task
 from .common import (
     CatastrophicTask,
@@ -12,6 +12,54 @@ from .common import (
     SkippingTask,
     make_opts,
 )
+
+
+class TestRunOptions(unittest.TestCase):
+    def test_accepts_keywords(self) -> None:
+        emitter = MagicMock()
+        opts = RunOptions(emitters=[emitter], failfast=True)
+        self.assertEqual([emitter], opts.emitters)
+        self.assertTrue(opts.failfast)
+        self.assertFalse(opts.debug)
+        self.assertIsNone(opts.config_filepath)
+
+
+class TestSeparateParentContexts(unittest.TestCase):
+    def test_child_keeps_its_context_when_parents_differ(self) -> None:
+        class Held:
+            def __init__(self, context: object) -> None:
+                self.context = context
+                self.opened_on = context
+
+        class Left(Task):
+            DISCOVER = False
+            PRESENTED_ATTRS = ["left_obj"]
+
+            def setup(self) -> None:
+                self.left_obj = Held(self.context)
+
+        class Right(Task):
+            DISCOVER = False
+            PRESENTED_ATTRS = ["right_obj"]
+
+            def setup(self) -> None:
+                self.right_obj = Held(self.context)
+
+        class Both(Left, Right):
+            DISCOVER = True
+
+            def run(self) -> None:
+                self.during = self.context
+
+        task = Both()
+        graph = RunnerGraph([task])
+        self.assertTrue(graph.run())
+        self.assertIs(task.during, task.context)
+        self.assertIsNot(task.context, task.left_obj.opened_on)
+        self.assertIsNot(task.context, task.right_obj.opened_on)
+        self.assertIs(task.left_obj.context, task.left_obj.opened_on)
+        self.assertIs(task.right_obj.context, task.right_obj.opened_on)
+        self.assertIsNot(task.left_obj.opened_on, task.right_obj.opened_on)
 
 
 class TestExecuteOrdering(unittest.TestCase):

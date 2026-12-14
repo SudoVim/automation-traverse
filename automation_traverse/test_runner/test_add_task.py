@@ -24,6 +24,16 @@ class TestAddTask(unittest.TestCase):
         self.assertEqual(1, len(parent_node.parents))
         self.assertIs(Task, parent_node.parents[0].task.__class__)
 
+    def test_key_ignores_argument_order(self) -> None:
+        first = ChildTask({"y": 2, "x": 1})
+        second = ChildTask({"x": 1, "y": 2})
+        self.assertEqual(
+            RunnerNode.generate_key(first),
+            RunnerNode.generate_key(second),
+        )
+        graph = RunnerGraph([])
+        self.assertIs(graph.add_task(first), graph.add_task(second))
+
     def test_duplicate_returns_existing(self) -> None:
         graph = RunnerGraph([])
         task_a = ChildTask({"x": 1, "y": 2})

@@ -116,6 +116,182 @@ class TestFindTask(unittest.TestCase):
         self.assertTrue(manager.queue.empty())
 
 
+class _Browser:
+    def __init__(self, context: object) -> None:
+        self.context = context
+        self.opened_on = context
+        self.quits = 0
+
+    def quit(self) -> None:
+        self.quits += 1
+
+
+class TestRunUntilIdle(unittest.TestCase):
+    def test_returns_immediately_when_nothing_is_queued(self) -> None:
+        manager = TaskManager()
+
+        async def run() -> None:
+            await asyncio.wait_for(manager.run_until_idle(), timeout=1)
+
+        asyncio.run(run())
+        self.assertIsNone(manager.root)
+
+    def test_runs_a_queued_batch_and_can_be_awaited(self) -> None:
+        manager = TaskManager()
+        tracker = manager.queue_task(SimpleTask())
+        emitter = MagicMock()
+
+        async def run() -> None:
+            await manager.run_until_idle(RunOptions(emitters=[emitter]))
+            await tracker
+
+        asyncio.run(run())
+        self.assertTrue(tracker.done.is_set())
+        self.assertEqual(RUN_SUCCESS, tracker.task.status)
+        self.assertIsNone(manager.root)
+        start_tasks = [c.args[0] for c in emitter.start_task.call_args_list]
+        self.assertIn(tracker.task, start_tasks)
+        emitter.finalize.assert_called_once_with()
+
+    def test_finishes_work_queued_from_a_running_task(self) -> None:
+        manager = TaskManager()
+        seen: list[str] = []
+        follow: list[TaskTracker] = []
+
+        class First(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                seen.append("first")
+                follow.append(manager.queue_task(Second()))
+
+        class Second(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                seen.append("second")
+
+        first = manager.queue_task(First())
+
+        async def run() -> None:
+            await manager.run_until_idle()
+
+        asyncio.run(run())
+        self.assertEqual(["first", "second"], seen)
+        self.assertTrue(first.done.is_set())
+        self.assertTrue(follow[0].done.is_set())
+        self.assertEqual(RUN_SUCCESS, first.task.status)
+        self.assertEqual(RUN_SUCCESS, follow[0].task.status)
+        self.assertIsNone(manager.root)
+
+    def test_same_store_shares_one_browser_whatever_argument_order(self) -> None:
+        opened: list[_Browser] = []
+
+        class Store(Task):
+            DISCOVER = False
+            ARGUMENTS = {"postal_code": "", "store_name": ""}
+            PRESENTED_ATTRS = ["browser"]
+
+            def setup(self) -> None:
+                self.browser = _Browser(self.context)
+                opened.append(self.browser)
+                self.add_teardown(self.browser.quit)
+
+        class Search(Store):
+            DISCOVER = True
+            ARGUMENTS = {"query": ""}
+
+            def run(self) -> None:
+                self.seen = self.browser
+
+        manager = TaskManager()
+        milk = manager.queue_task(
+            Search(
+                {
+                    "query": "milk",
+                    "store_name": "Main",
+                    "postal_code": "00000",
+                }
+            )
+        )
+        eggs = manager.queue_task(
+            Search(
+                {
+                    "postal_code": "00000",
+                    "store_name": "Main",
+                    "query": "eggs",
+                }
+            )
+        )
+
+        async def run() -> None:
+            await manager.run_until_idle()
+
+        asyncio.run(run())
+        self.assertEqual(1, len(opened))
+        browser = opened[0]
+        self.assertEqual(1, browser.quits)
+        self.assertIs(browser.context, browser.opened_on)
+        self.assertIs(milk.task.browser, browser)
+        self.assertIs(eggs.task.browser, browser)
+        self.assertIs(milk.task.context, browser.opened_on)
+        self.assertIs(eggs.task.context, browser.opened_on)
+        self.assertEqual(RUN_SUCCESS, milk.task.status)
+        self.assertEqual(RUN_SUCCESS, eggs.task.status)
+
+    def test_different_store_arguments_open_two_browsers(self) -> None:
+        opened: list[_Browser] = []
+
+        class Store(Task):
+            DISCOVER = False
+            ARGUMENTS = {"postal_code": "", "store_name": ""}
+            PRESENTED_ATTRS = ["browser"]
+
+            def setup(self) -> None:
+                self.browser = _Browser(self.context)
+                opened.append(self.browser)
+                self.add_teardown(self.browser.quit)
+
+        class Search(Store):
+            DISCOVER = True
+            ARGUMENTS = {"query": ""}
+
+            def run(self) -> None:
+                pass
+
+        manager = TaskManager()
+        first = manager.queue_task(
+            Search(
+                {
+                    "store_name": "Main",
+                    "postal_code": "00000",
+                    "query": "milk",
+                }
+            )
+        )
+        second = manager.queue_task(
+            Search(
+                {
+                    "postal_code": "11111",
+                    "store_name": "Main",
+                    "query": "milk",
+                }
+            )
+        )
+
+        async def run() -> None:
+            await manager.run_until_idle()
+
+        asyncio.run(run())
+        self.assertEqual(2, len(opened))
+        self.assertIsNot(first.task.browser, second.task.browser)
+        self.assertIs(first.task.browser.context, first.task.browser.opened_on)
+        self.assertIs(second.task.browser.context, second.task.browser.opened_on)
+        self.assertIs(first.task.context, first.task.browser.opened_on)
+        self.assertIs(second.task.context, second.task.browser.opened_on)
+        self.assertIsNot(first.task.context, second.task.context)
+
+
 class TestStartRunner(unittest.TestCase):
     def test_runs_a_task_queued_while_another_is_running(self) -> None:
         manager = TaskManager()

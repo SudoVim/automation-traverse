@@ -1,6 +1,6 @@
 import uuid
 from asyncio import Event, Queue, QueueEmpty
-from typing import Dict, Optional, Set
+from typing import Any, Dict, Optional, Set
 
 from automation_traverse.runner import RunnerGraph, RunOptions
 from automation_traverse.task import Task
@@ -19,6 +19,7 @@ class TaskManager(RunnerGraph):
     .. automethod:: between_tasks
     .. automethod:: find_available_tasks
     .. automethod:: prune_tasks
+    .. automethod:: run_until_idle
     .. automethod:: start_runner
     """
 
@@ -122,13 +123,33 @@ class TaskManager(RunnerGraph):
                 self._queued_ids.remove(task_id)
                 self.queue.task_done()
 
+    async def run_until_idle(self, opts: Optional[RunOptions] = None) -> None:
+        """
+        Run every queued task and return when the graph is idle.
+
+        Tasks queued before this call, and tasks queued from a running
+        task, are admitted and run. Sets ``opts.between_tasks`` to
+        :meth:`between_tasks`. A process that stays up for later
+        submissions uses :meth:`start_runner`.
+        """
+        opts = opts or RunOptions()
+        opts.between_tasks = self.between_tasks
+        while True:
+            self.prune_tasks()
+            self.find_available_tasks()
+            if self.root is None:
+                return
+
+            _ = self.run(opts)
+
     async def start_runner(self, opts: Optional[RunOptions] = None) -> None:
         """
         Run queued tasks until cancelled.
 
         Sets ``opts.between_tasks`` to :meth:`between_tasks` so tasks queued
         while a run is in progress are admitted between nodes. Each iteration
-        waits until the graph has work, then runs it to completion.
+        waits until the graph has work, then runs it to completion. A batch
+        that should run and then return uses :meth:`run_until_idle`.
         """
         opts = opts or RunOptions()
         opts.between_tasks = self.between_tasks
@@ -142,6 +163,8 @@ class TaskManager(RunnerGraph):
 class TaskTracker:
     """
     Handle for a task submitted through :meth:`TaskManager.queue_task`.
+
+    Awaiting the tracker waits until :attr:`done` is set.
 
     .. autoattribute:: task_uuid
     .. autoattribute:: task
@@ -161,3 +184,6 @@ class TaskTracker:
         self.task_uuid = task_uuid
         self.task = task
         self.done = Event()
+
+    def __await__(self) -> Any:
+        return self.done.wait().__await__()

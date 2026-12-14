@@ -30,8 +30,12 @@ class TraverseContext(Context, Generic[T]):
     def add_emitter(self, emitter: Emitter[T]) -> None:
         """
         Add the given *emitter* to the :attr:`emitters` list.
+
+        An emitter already in the list is left where it is, so sharing this
+        context logs each event once.
         """
-        self.emitters.append(emitter)
+        if emitter not in self.emitters:
+            self.emitters.append(emitter)
 
     @override
     def subcontext(
