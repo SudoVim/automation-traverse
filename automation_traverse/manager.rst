@@ -38,6 +38,9 @@ were written in, and each child uses that parent's context.
 
 A process that must accept later submissions keeps one :class:`TaskManager`
 and runs :meth:`TaskManager.start_runner` until the process cancels it.
+:attr:`TaskManager.trackers` holds only submissions that are queued or
+running. The :class:`TaskTracker` returned by :meth:`TaskManager.queue_task`
+stays usable after that submission is removed.
 
 The worker below indexes a catalog. The index task submits one store task per
 page. The caller waits until the index task and those store tasks have
