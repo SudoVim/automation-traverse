@@ -1,15 +1,66 @@
+import asyncio
+import queue as _queue
+import threading
 import uuid
-from asyncio import Event, Queue, QueueEmpty
-from typing import Any, Dict, Optional, Set
+from typing import Any, Callable, Dict, Optional, Set
+
+from typing_extensions import override
 
 from automation_traverse.runner import RunnerGraph, RunOptions
 from automation_traverse.task import Task
+
+
+def _running_loop() -> Optional[asyncio.AbstractEventLoop]:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
+def _call_on_loop(
+    loop: Optional[asyncio.AbstractEventLoop], callback: Callable[[], None]
+) -> None:
+    """Run *callback* on *loop* from whichever thread is calling."""
+    if loop is None or _running_loop() is loop:
+        callback()
+        return
+
+    try:
+        _ = loop.call_soon_threadsafe(callback)
+    except RuntimeError:
+        # The loop is already closed. Still run the callback so an
+        # asyncio.Event flag updates for is_set() observers.
+        callback()
+
+
+class _TaskQueue(_queue.Queue[Task]):  # pyright: ignore[reportIndexIssue]
+    """Thread-safe queue that wakes :meth:`TaskManager.find_task` on put."""
+
+    _notify: Callable[[], None]
+
+    def __init__(self, notify: Callable[[], None]) -> None:
+        super().__init__()
+        self._notify = notify
+
+    @override
+    def put(
+        self,
+        item: Task,
+        block: bool = True,
+        timeout: Optional[float] = None,
+    ) -> None:
+        super().put(item, block, timeout)
+        self._notify()
 
 
 class TaskManager(RunnerGraph):
     """
     :class:`RunnerGraph` that runs tasks as they are queued and can admit
     further tasks between nodes of an in-progress run.
+
+    :meth:`run_until_idle` and :meth:`start_runner` execute the graph on a
+    worker thread, so the event loop stays free while a task runs.
+    :meth:`queue_task` is safe to call from that loop during a run.
 
     .. autoattribute:: trackers
     .. autoattribute:: queue
@@ -27,19 +78,41 @@ class TaskManager(RunnerGraph):
     trackers: Dict[uuid.UUID, "TaskTracker"]
 
     #: tasks waiting to be admitted to the graph
-    queue: Queue[Task]
+    queue: "_queue.Queue[Task]"
 
     _queued_ids: Set[int]
     _trackers_by_task: Dict[int, "TaskTracker"]
+    _lock: threading.Lock
+    _loop: Optional[asyncio.AbstractEventLoop]
+    _work: asyncio.Event
 
     def __init__(self) -> None:
         super().__init__([])
 
         self.trackers = {}
-        self.queue = Queue[Task]()
-        # Ids of tasks taken off the queue and not yet marked done.
         self._queued_ids = set()
         self._trackers_by_task = {}
+        self._lock = threading.Lock()
+        # Loop that owns TaskTracker.done waiters. Pinned by queue_task or
+        # by the first run_until_idle / start_runner call.
+        self._loop = None
+        self._work = asyncio.Event()
+        self.queue = _TaskQueue(self._signal_work)
+
+    def _signal_work(self) -> None:
+        _call_on_loop(self._loop, self._work.set)
+
+    def _bind_runner_loop(self) -> None:
+        """
+        Remember the loop running the manager and attach trackers that
+        were submitted before any loop existed.
+        """
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
+
+        loop = self._loop
+        for tracker in self.trackers.values():
+            tracker._bind_loop(loop)  # pyright: ignore[reportPrivateUsage]
 
     def queue_task(self, task: Task) -> "TaskTracker":
         """
@@ -48,11 +121,18 @@ class TaskManager(RunnerGraph):
         The task is admitted on the next :meth:`find_task` or
         :meth:`between_tasks`. Call this before :meth:`start_runner`, or from
         a task that is already running, to add work to the current run.
+        Safe to call from the event loop while the graph runs on a worker.
         """
+        if self._loop is None:
+            self._loop = _running_loop()
+
         task_uuid = uuid.uuid4()
         tracker = TaskTracker(task_uuid, task)
-        self.trackers[task_uuid] = tracker
-        self._trackers_by_task[id(task)] = tracker
+        tracker._bind_loop(self._loop)  # pyright: ignore[reportPrivateUsage]
+        with self._lock:
+            self.trackers[task_uuid] = tracker
+            self._trackers_by_task[id(task)] = tracker
+
         self.queue.put_nowait(task)
         return tracker
 
@@ -60,11 +140,31 @@ class TaskManager(RunnerGraph):
         """
         Take *task*, already removed from :attr:`queue`, and add it to the graph.
         """
-        self._queued_ids.add(id(task))
+        with self._lock:
+            self._queued_ids.add(id(task))
+
         # The same class and arguments can be queued repeatedly. Leaving the
         # node out of ``all_nodes`` keeps each instance linked under the shared
         # parent so it actually runs.
         _ = self.add_task(task, allow_duplicate=True)
+
+    async def _wait_for_queued_task(self) -> Task:
+        """
+        Return the next queued task, waiting if the queue is empty.
+
+        The queue is checked again after clearing the wake-up, so a put that
+        lands between the empty read and the wait is not lost.
+        """
+        while True:
+            try:
+                return self.queue.get_nowait()
+            except _queue.Empty:
+                self._work.clear()
+
+            try:
+                return self.queue.get_nowait()
+            except _queue.Empty:
+                _ = await self._work.wait()
 
     async def find_task(self) -> None:
         """
@@ -74,12 +174,13 @@ class TaskManager(RunnerGraph):
         is empty, wait until a task is queued, admit it, then drain any other
         tasks that arrived while waiting.
         """
+        self._bind_runner_loop()
         self.prune_tasks()
         self.find_available_tasks()
         if self.root is not None:
             return
 
-        task = await self.queue.get()
+        task = await self._wait_for_queued_task()
         self._admit(task)
         self.find_available_tasks()
 
@@ -101,7 +202,7 @@ class TaskManager(RunnerGraph):
             try:
                 task = self.queue.get_nowait()
 
-            except QueueEmpty:
+            except _queue.Empty:
                 break
 
             self._admit(task)
@@ -112,16 +213,37 @@ class TaskManager(RunnerGraph):
 
         Each removed node that came from :attr:`queue` is marked done on its
         :class:`TaskTracker` and on the queue, once that node is removed.
+        ``done`` is set on the loop that owns the tracker's waiters, which
+        may be a different thread from the one running the graph.
         """
         for node in self.clean_graph():
             task_id = id(node.task)
-            tracker = self._trackers_by_task.pop(task_id, None)
-            if tracker is not None:
-                tracker.done.set()
+            with self._lock:
+                tracker = self._trackers_by_task.pop(task_id, None)
+                was_queued = task_id in self._queued_ids
+                if was_queued:
+                    self._queued_ids.remove(task_id)
 
-            if task_id in self._queued_ids:
-                self._queued_ids.remove(task_id)
+            if tracker is not None:
+                tracker._set_done()  # pyright: ignore[reportPrivateUsage]
+
+            if was_queued:
                 self.queue.task_done()
+
+    async def _run_graph(self, opts: RunOptions) -> None:
+        """
+        Run the graph on a worker thread.
+
+        Cancellation waits until this run returns, so teardown still runs,
+        and is then propagated. The event loop can service other coroutines
+        while that run is in progress.
+        """
+        graph = asyncio.create_task(asyncio.to_thread(self.run, opts))
+        try:
+            _ = await asyncio.shield(graph)
+        except asyncio.CancelledError:
+            _ = await graph
+            raise
 
     async def run_until_idle(self, opts: Optional[RunOptions] = None) -> None:
         """
@@ -131,7 +253,11 @@ class TaskManager(RunnerGraph):
         task, are admitted and run. Sets ``opts.between_tasks`` to
         :meth:`between_tasks`. A process that stays up for later
         submissions uses :meth:`start_runner`.
+
+        The graph runs on a worker thread. This coroutine does not block
+        the event loop for the duration of a task.
         """
+        self._bind_runner_loop()
         opts = opts or RunOptions()
         opts.between_tasks = self.between_tasks
         while True:
@@ -140,7 +266,7 @@ class TaskManager(RunnerGraph):
             if self.root is None:
                 return
 
-            _ = self.run(opts)
+            await self._run_graph(opts)
 
     async def start_runner(self, opts: Optional[RunOptions] = None) -> None:
         """
@@ -150,21 +276,27 @@ class TaskManager(RunnerGraph):
         while a run is in progress are admitted between nodes. Each iteration
         waits until the graph has work, then runs it to completion. A batch
         that should run and then return uses :meth:`run_until_idle`.
+
+        The graph runs on a worker thread. This coroutine does not block
+        the event loop for the duration of a task. Cancelling it finishes
+        the current graph run, then raises :exc:`asyncio.CancelledError`.
         """
+        self._bind_runner_loop()
         opts = opts or RunOptions()
         opts.between_tasks = self.between_tasks
         while True:
             await self.find_task()
             assert self.root is not None
 
-            _ = self.run(opts)
+            await self._run_graph(opts)
 
 
 class TaskTracker:
     """
     Handle for a task submitted through :meth:`TaskManager.queue_task`.
 
-    Awaiting the tracker waits until :attr:`done` is set.
+    Awaiting the tracker waits until :attr:`done` is set. ``done`` is an
+    :class:`asyncio.Event`, set on the loop associated with this tracker.
 
     .. autoattribute:: task_uuid
     .. autoattribute:: task
@@ -178,12 +310,22 @@ class TaskTracker:
     task: Task
 
     #: set once this task has finished and been pruned from the graph
-    done: Event
+    done: asyncio.Event
+
+    _loop: Optional[asyncio.AbstractEventLoop]
 
     def __init__(self, task_uuid: uuid.UUID, task: Task) -> None:
         self.task_uuid = task_uuid
         self.task = task
-        self.done = Event()
+        self.done = asyncio.Event()
+        self._loop = None
+
+    def _bind_loop(self, loop: Optional[asyncio.AbstractEventLoop]) -> None:
+        if self._loop is None and loop is not None:
+            self._loop = loop
+
+    def _set_done(self) -> None:
+        _call_on_loop(self._loop, self.done.set)
 
     def __await__(self) -> Any:
         return self.done.wait().__await__()

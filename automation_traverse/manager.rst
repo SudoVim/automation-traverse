@@ -39,6 +39,12 @@ were written in, and each child uses that parent's context.
 A process that must accept later submissions keeps one :class:`TaskManager`
 and runs :meth:`TaskManager.start_runner` until the process cancels it.
 
+:meth:`TaskManager.run_until_idle` and :meth:`TaskManager.start_runner` run
+the graph on a worker thread, so other coroutines on the same event loop
+keep running while a task is in progress. Await the tracker from that loop.
+:attr:`TaskTracker.done` stays an :class:`asyncio.Event` and is set on that loop.
+:attr:`TaskManager.queue` is a :class:`queue.Queue` shared with that worker.
+
 The worker below indexes a catalog. The index task submits one store task per
 page. The caller waits until the index task and those store tasks have
 finished, then reads the stored flag from a small emitter that records
