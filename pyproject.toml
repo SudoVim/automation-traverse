@@ -27,6 +27,10 @@ Documentation = "https://docs.sudovim.net/automation-traverse/latest/"
 Issues = "https://github.com/SudoVim/automation-traverse/issues"
 
 [dependency-groups]
+# The release workflow installs this group alone.
+release = [
+    "bump2version>=1.0.1",
+]
 dev = [
     "basedpyright>=1.40.2",
     "black>=26.10.1",
