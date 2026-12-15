@@ -578,6 +578,59 @@ class TestRunUntilIdle(unittest.TestCase):
         )
         self.assertIsNot(first.task.context, second.task.context)
 
+    def test_chains_caller_between_tasks_on_a_copy(self) -> None:
+        order: list[str] = []
+        follow: list[TaskTracker] = []
+
+        class RecordingManager(TaskManager):
+            def between_tasks(self) -> None:
+                order.append("manager")
+                had_waiting = not self.queue.empty()
+                super().between_tasks()
+                if had_waiting:
+                    order.append("admitted" if self.queue.empty() else "waiting")
+
+        manager = RecordingManager()
+
+        class First(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                order.append("first")
+
+        class Second(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                order.append("second")
+
+        def user_hook() -> None:
+            order.append("user")
+            if not follow:
+                follow.append(manager.queue_task(Second()))
+                order.append("queued")
+
+        emitter = Emitter()
+        first = manager.queue_task(First())
+        opts = RunOptions(between_tasks=user_hook, debug=True, emitters=[emitter])
+
+        async def run() -> None:
+            await manager.run_until_idle(opts)
+
+        asyncio.run(run())
+        self.assertIs(user_hook, opts.between_tasks)
+        self.assertTrue(opts.debug)
+        self.assertEqual([], list(emitter.tasks))
+        self.assertTrue(first.done.is_set())
+        self.assertEqual(1, len(follow))
+        self.assertTrue(follow[0].done.is_set())
+        self.assertEqual(RUN_SUCCESS, first.task.status)
+        self.assertEqual(RUN_SUCCESS, follow[0].task.status)
+        self.assertIn("second", order)
+        triples = list(zip(order, order[1:], order[2:]))
+        self.assertIn(("queued", "manager", "admitted"), triples)
+        self.assertNotIn("waiting", order)
+
 
 class TestStartRunner(unittest.TestCase):
     def test_runs_a_task_queued_while_another_is_running(self) -> None:
@@ -632,9 +685,63 @@ class TestStartRunner(unittest.TestCase):
         asyncio.run(run())
         start_tasks = [c.args[0] for c in emitter.start_task.call_args_list]
         self.assertIn(tracker.task, start_tasks)
-        assert opts.between_tasks is not None
-        self.assertIs(TaskManager.between_tasks, opts.between_tasks.__func__)
-        self.assertIs(manager, opts.between_tasks.__self__)
+        self.assertIsNone(opts.between_tasks)
+
+    def test_chains_caller_between_tasks_on_a_copy(self) -> None:
+        order: list[str] = []
+        follow: list[TaskTracker] = []
+
+        class RecordingManager(TaskManager):
+            def between_tasks(self) -> None:
+                order.append("manager")
+                had_waiting = not self.queue.empty()
+                super().between_tasks()
+                if had_waiting:
+                    order.append("admitted" if self.queue.empty() else "waiting")
+
+        manager = RecordingManager()
+
+        class First(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                order.append("first")
+
+        class Second(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                order.append("second")
+
+        def user_hook() -> None:
+            order.append("user")
+            if not follow:
+                follow.append(manager.queue_task(Second()))
+                order.append("queued")
+
+        emitter = Emitter()
+        first = manager.queue_task(First())
+        opts = RunOptions(between_tasks=user_hook, debug=True, emitters=[emitter])
+
+        async def run() -> None:
+            runner = asyncio.create_task(manager.start_runner(opts))
+            await asyncio.wait_for(first.done.wait(), timeout=2)
+            self.assertEqual(1, len(follow))
+            await asyncio.wait_for(follow[0].done.wait(), timeout=2)
+            runner.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await runner
+
+        asyncio.run(run())
+        self.assertIs(user_hook, opts.between_tasks)
+        self.assertTrue(opts.debug)
+        self.assertEqual([], list(emitter.tasks))
+        self.assertEqual(RUN_SUCCESS, first.task.status)
+        self.assertEqual(RUN_SUCCESS, follow[0].task.status)
+        self.assertIn("second", order)
+        triples = list(zip(order, order[1:], order[2:]))
+        self.assertIn(("queued", "manager", "admitted"), triples)
+        self.assertNotIn("waiting", order)
 
     def test_runs_duplicate_tasks(self) -> None:
         manager = TaskManager()
