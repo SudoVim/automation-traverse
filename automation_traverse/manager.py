@@ -32,7 +32,7 @@ class TaskManager(RunnerGraph):
     #: pruning thread, which may not be the event loop.
     on_done: Optional[Callable[["TaskTracker"], None]]
 
-    #: mapping of tracker UUID to its tracking object
+    #: only queued or running submissions, keyed by tracker UUID
     trackers: Dict[uuid.UUID, "TaskTracker"]
 
     #: tasks waiting to be admitted to the graph
@@ -124,14 +124,17 @@ class TaskManager(RunnerGraph):
 
         Each removed node that came from :attr:`queue` is marked done on its
         :class:`TaskTracker` and on the queue, once that node is removed.
-        :attr:`on_done` is then called once with each of those trackers, in
-        the order the nodes were removed. The callback runs on this thread,
-        which may not be the event loop.
+        That tracker is removed from :attr:`trackers`. The caller still holds
+        the object :meth:`queue_task` returned, including the task and its
+        status. :attr:`on_done` is then called once with each of those
+        trackers, in the order the nodes were removed. The callback runs on
+        this thread, which may not be the event loop.
 
-        Marking the submissions done finishes before any callback runs, so a
-        callback that raises still leaves every submission removed by this
-        call marked done. The exception propagates, and callbacks later in
-        that same call are not run.
+        Marking the submissions done and removing them from :attr:`trackers`
+        finishes before any callback runs, so a callback that raises still
+        leaves every submission removed by this call marked done and
+        forgotten. The exception propagates, and callbacks later in that
+        same call are not run.
         """
         finished: List["TaskTracker"] = []
         for node in self.clean_graph():
@@ -139,6 +142,7 @@ class TaskManager(RunnerGraph):
             tracker = self._trackers_by_task.pop(task_id, None)
             if tracker is not None:
                 tracker.done.set()
+                _ = self.trackers.pop(tracker.task_uuid, None)
                 finished.append(tracker)
 
             if task_id in self._queued_ids:

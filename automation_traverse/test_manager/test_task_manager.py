@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 from ..manager import TaskManager, TaskTracker
 from ..runner import RunOptions
-from ..task import RUN_FAIL, RUN_SUCCESS, Task
+from ..task import RUN_ERROR, RUN_FAIL, RUN_SUCCESS, Task
 
 
 class SimpleTask(Task):
@@ -73,6 +73,7 @@ class TestOnDone(unittest.TestCase):
         def on_done(tracker: TaskTracker) -> None:
             self.assertTrue(tracker.done.is_set())
             self.assertEqual(RUN_SUCCESS, tracker.task.status)
+            self.assertNotIn(tracker.task_uuid, manager.trackers)
             notified.append(tracker)
 
         manager = TaskManager(on_done=on_done)
@@ -84,8 +85,8 @@ class TestOnDone(unittest.TestCase):
 
         asyncio.run(run())
         self.assertEqual([first, second], notified)
-        self.assertIs(first, manager.trackers[first.task_uuid])
-        self.assertIs(second, manager.trackers[second.task_uuid])
+        self.assertNotIn(first.task_uuid, manager.trackers)
+        self.assertNotIn(second.task_uuid, manager.trackers)
         manager.prune_tasks()
         self.assertEqual([first, second], notified)
 
@@ -168,6 +169,8 @@ class TestOnDone(unittest.TestCase):
         self.assertIn(notified[0], (first, second))
         self.assertTrue(first.done.is_set())
         self.assertTrue(second.done.is_set())
+        self.assertNotIn(first.task_uuid, manager.trackers)
+        self.assertNotIn(second.task_uuid, manager.trackers)
         self.assertEqual(RUN_SUCCESS, first.task.status)
         self.assertEqual(RUN_SUCCESS, second.task.status)
 
@@ -247,6 +250,36 @@ class TestPruneTasks(unittest.TestCase):
 
         asyncio.run(run())
         self.assertIsNone(manager.root)
+
+    def test_forgets_finished_trackers(self) -> None:
+        manager = TaskManager()
+        finished = [manager.queue_task(SimpleTask()) for _ in range(3)]
+
+        class Boom(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                raise RuntimeError("boom")
+
+        failed = manager.queue_task(Boom())
+        submitted = finished + [failed]
+        expected = {tracker.task_uuid: tracker for tracker in submitted}
+
+        async def run() -> None:
+            manager.prune_tasks()
+            self.assertEqual(expected, manager.trackers)
+            await manager.find_task()
+            self.assertEqual(expected, manager.trackers)
+            await manager.run_until_idle()
+
+        asyncio.run(run())
+        self.assertEqual({}, manager.trackers)
+        for tracker in finished:
+            self.assertTrue(tracker.done.is_set())
+            self.assertEqual(RUN_SUCCESS, tracker.task.status)
+        self.assertTrue(failed.done.is_set())
+        self.assertEqual(RUN_ERROR, failed.task.status)
+        self.assertIsInstance(failed.task.error, RuntimeError)
 
 
 class TestFindTask(unittest.TestCase):
