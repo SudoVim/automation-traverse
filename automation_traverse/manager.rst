@@ -42,6 +42,19 @@ and runs :meth:`TaskManager.start_runner` until the process cancels it.
 running. The :class:`TaskTracker` returned by :meth:`TaskManager.queue_task`
 stays usable after that submission is removed.
 
+Pass ``on_done`` as a keyword to :class:`TaskManager` to act on each
+submission as it finishes. :meth:`TaskManager.prune_tasks` calls that
+function with the :class:`TaskTracker` after marking it done and
+removing it from :attr:`TaskManager.trackers`. :attr:`TaskTracker.done`
+is set and :attr:`TaskTracker.task` already has its status. The object
+:meth:`TaskManager.queue_task` returned stays usable. The call is
+synchronous and runs on the thread that is pruning. That thread is the
+event-loop thread today, because the graph runs there; it may be another
+thread, and the callback cannot assume it is on the loop. If the callback
+raises, the exception propagates to the caller. Every submission that
+prune removed is still marked done, and callbacks after the one that
+raised are not called.
+
 The worker below indexes a catalog. The index task submits one store task per
 page. The caller waits until the index task and those store tasks have
 finished, then reads the stored flag from a small emitter that records
