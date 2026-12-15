@@ -80,6 +80,8 @@ A release tag publishes
 
 ## Releases
 
+Cutting a release follows [`docs/release-process.md`](docs/release-process.md).
+
 Published versions are on the
 [GitHub Releases](https://github.com/SudoVim/automation-traverse/releases)
 page. The release workflow creates each release with generated notes.
