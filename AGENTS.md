@@ -9,9 +9,10 @@ Guidance for coding agents working in this repository.
   direct base class a **parent** (`Task.PARENTS` via `TaskMeta`). Parents run
   before children.
 - **PRESENTED_ATTRS**: attribute names produced in parent `setup` and copied to
-  children through `RunnerNode.run_attrs` / `Task.patch_attrs`. A child uses
-  that parent's context, so a presented entity stays on the context that
-  created it.
+  children through `RunnerNode.run_attrs` / `Task.patch_attrs`. A child logs
+  through that parent's context and keeps its own config. A presented entity
+  stays on the context that created it, so config read through that entity
+  is the parent's.
 - **Node identity**: `RunnerNode.generate_key` sorts argument names. The same
   class and argument values share one parent whatever order the keys were
   written in.

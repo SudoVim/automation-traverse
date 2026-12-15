@@ -34,7 +34,7 @@ from automation_entities.context import (
 from typing_extensions import override
 
 from .asserter import DictAsserter
-from .context import TraverseContext
+from .context import SharedLogContext, TraverseContext
 from .emitters import Emitter, LogLevel
 
 TaskArgValue = Union[None, str, int, float, bool]
@@ -161,8 +161,12 @@ class Task(metaclass=TaskMeta):
     the :meth:`setup` method. When running tasks as a graph, each parent node
     will be run in turn, and its presented attributes will be transferred to
     its child nodes. In this way, we can retain the work done by the parent
-    node during its setup. The child uses that parent's context, so a
-    presented object stays on the context that created it.
+    node during its setup. The child logs through that parent's context, so
+    a presented object stays on the context that created it. The child keeps
+    its own config: a copy of the parent's config from when the child starts,
+    with this task's :attr:`CONFIG_DEFAULTS` filled in where the parent has
+    no value. :meth:`set_config_filepath` changes only that copy. Config read
+    through a presented entity is the parent's config, not the child's.
 
     .. autoattribute:: args
     .. autoattribute:: teardown_stack
@@ -337,38 +341,55 @@ class Task(metaclass=TaskMeta):
 
     def use_context(self, context: TraverseContext["Task"]) -> None:
         """
-        Log and configure this task on *context*.
+        Log this task through *context* and keep a copy of its config.
 
         Emitters already attached to this task are added to *context*.
-        Keys in :attr:`CONFIG_DEFAULTS` that *context* does not already
-        have are copied over. Keys *context* already has are left as they
-        are, including values loaded from a config file.
+        This task then logs through *context* and holds a config copied
+        from *context* at this moment. Keys in :attr:`CONFIG_DEFAULTS`
+        that the copy does not already have are filled in. Keys the copy
+        already has are left as they are, including values loaded from a
+        config file. Nothing is written back to *context*.
 
-        The runner calls this so a child uses the parent context that
-        created the presented entities. :meth:`patch_attrs` then points
-        those entities at the same context.
+        Presented entities stay on *context*. Config read through one of
+        those entities is *context*'s config, not this task's copy.
+        :meth:`set_config_filepath` changes only this task's copy.
         """
         if self.context is context:
+            return
+
+        if (
+            isinstance(self.context, SharedLogContext)
+            and self.context.shared_context is context
+        ):
             return
 
         for emitter in self.context.emitters:
             context.add_emitter(emitter)
 
-        _fill_missing(context.config, self.CONFIG_DEFAULTS)
-        self.context = context
+        config = copy.deepcopy(context.config)
+        _fill_missing(config, self.CONFIG_DEFAULTS)
+        self.context = SharedLogContext(context, config)
 
     def patch_attrs(self, new_attrs: TaskAttributes) -> None:
         """
         patch instance's attrs with *new_attrs*
 
-        When a value has a ``context`` attribute, that attribute is set to
-        this task's :attr:`context`. The runner points a child at its
-        parent's context before calling this, so a browser opened in the
-        parent's :meth:`setup` stays on the context that opened it.
+        When a value has a ``context`` attribute and this task is not
+        logging through a parent context, that attribute is set to this
+        task's :attr:`context`. When this task is logging through a parent
+        context, an entity that already has a context keeps it. A browser
+        opened in the parent's :meth:`setup` stays on the context that
+        opened it, and config read through that entity is the parent's
+        config, not the child's.
         """
+        context = self.context
+        shares_parent = isinstance(context, SharedLogContext)
+        entity_context = context.shared_context if shares_parent else context
         for name, attr in new_attrs.items():
-            if hasattr(attr, "context"):
-                attr.__setattr__("context", self.context)
+            if hasattr(attr, "context") and (
+                not shares_parent or getattr(attr, "context", None) is None
+            ):
+                attr.__setattr__("context", entity_context)
 
             self.__setattr__(name, attr)
 

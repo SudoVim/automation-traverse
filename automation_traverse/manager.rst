@@ -34,7 +34,8 @@ the next node runs. A task submits that follow-up work by calling
 :meth:`TaskManager.queue_task` from ``run``. Each submission is its own run,
 including a second submission of the same class and arguments. Children that
 pass the same parent arguments share one parent, whatever order those keys
-were written in, and each child uses that parent's context.
+were written in. Each child logs through that parent's context and keeps its
+own config. Config read through a presented entity is the parent's.
 
 A process that must accept later submissions keeps one :class:`TaskManager`
 and runs :meth:`TaskManager.start_runner` until the process cancels it.
