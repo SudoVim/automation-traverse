@@ -181,6 +181,7 @@ class Task(metaclass=TaskMeta):
     .. autoattribute:: time_taken
     .. autoattribute:: error
     .. autoattribute:: error_text
+    .. autoattribute:: responses
 
     .. automethod:: get_config
     .. automethod:: set_config_filepath
@@ -196,6 +197,7 @@ class Task(metaclass=TaskMeta):
     .. automethod:: execute_run
     .. automethod:: execute_teardown
     .. automethod:: execute
+    .. automethod:: log_response
     .. automethod:: clone
     """
 
@@ -248,6 +250,13 @@ class Task(metaclass=TaskMeta):
     #: the text of the raised error (if any)
     error_text: Optional[str]
 
+    #: dicts passed to :meth:`log_response`, oldest first
+    responses: List[Dict[str, Any]]
+
+    # Instance this one was cloned from. TaskManager follows this after
+    # RunnerNode.reset replaces the task that was queued.
+    _cloned_from: Optional["Task"]
+
     def __init__(self, args: Optional[TaskAttributes] = None) -> None:
         self.args = args or {}
         self.teardown_stack = collections.deque()
@@ -260,6 +269,8 @@ class Task(metaclass=TaskMeta):
         self.error_text = None
         self.status = None
         self.config = None
+        self.responses = []
+        self._cloned_from = None
 
     def get_config(self, key: str, skip_empty: bool = True) -> Optional[Any]:
         """
@@ -497,14 +508,27 @@ class Task(metaclass=TaskMeta):
     def log_response(self, response: Dict[str, Any]) -> None:
         """
         Log the response of this task to the given *response*.
+
+        *response* is appended to :attr:`responses` and forwarded to
+        the task's context, which delivers it to the emitters.
         """
+        self.responses.append(response)
         self.context.log_response(self, response)
 
     def clone(self):
         """
         clone this instance
+
+        The clone has its own :attr:`responses` list. ``_cloned_from``
+        points at this instance so a manager can follow the task a
+        rerun actually executed after
+        :meth:`~automation_traverse.runner.RunnerNode.reset`. A subclass
+        that replaces this method should set ``_cloned_from`` on the
+        object it returns.
         """
-        return self.__class__(self.args)
+        cloned = self.__class__(self.args)
+        cloned._cloned_from = self
+        return cloned
 
     @override
     def __str__(self) -> str:

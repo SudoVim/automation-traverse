@@ -36,12 +36,25 @@ flags false stay hidden unless `discover_all=True`.
 ## Queued tasks
 
 `TaskManager.queue_task` admits work and returns a `TaskTracker`.
+`queue_task(task, meta=None)` stores `meta` on that tracker.
 `run_until_idle` runs everything queued, including tasks those tasks submit,
 and returns when the graph is idle. Tasks that pass the same parent arguments
 share that parent whatever order the keys were written in. A child logs
 through the parent's context, so a presented object stays on the context that
 created it, and keeps its own config. Config read through a presented entity
 is the parent's.
+
+`Task.log_response` appends each dict to `task.responses` and still forwards
+it to the emitters. `tracker.response` is that list. Pass `on_done` to be
+called with the tracker when the submission finishes. The callback runs on
+the worker that is pruning, and `meta` is on the tracker it receives.
+
+`TaskManager(source=..., idle_poll=1.0)` takes a source that must not block.
+Each call returns the `(task, meta)` pairs ready right now. `between_tasks`
+queues those pairs before it admits the queue. While the graph is empty,
+`start_runner` calls the source every `idle_poll` seconds. `queue_task` still
+submits work from inside the process. `run_until_idle` does not poll once the
+graph is idle.
 
 ```python
 import asyncio
