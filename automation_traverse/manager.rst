@@ -13,7 +13,9 @@ manager
    that queue, including tasks submitted while a node is running, and returns
    when the graph is idle. :meth:`TaskManager.start_runner` keeps admitting
    tasks until it is cancelled. Finished nodes are removed with
-   :meth:`RunnerGraph.clean_graph`.
+   :meth:`RunnerGraph.clean_graph`. :meth:`TaskManager.prune_tasks` drops
+   each removed task from the emitters on the
+   :class:`~automation_traverse.runner.RunOptions` the manager ran with.
 
 Usage
 =====
@@ -37,10 +39,27 @@ runs. A task submits that follow-up work by calling
 work the same way. Each submission is its own run, including a second
 submission of the same class and arguments. Children that pass the same
 parent arguments share one parent, whatever order those keys were written
-in, and each child uses that parent's context.
+in. Each child logs through that parent's context and keeps its
+own config. Config read through a presented entity is the parent's.
 
 A process that must accept later submissions keeps one :class:`TaskManager`
 and runs :meth:`TaskManager.start_runner` until the process cancels it.
+:attr:`TaskManager.trackers` holds only submissions that are queued or
+running. The :class:`TaskTracker` returned by :meth:`TaskManager.queue_task`
+stays usable after that submission is removed.
+
+Pass ``on_done`` as a keyword to :class:`TaskManager` to act on each
+submission as it finishes. :meth:`TaskManager.prune_tasks` calls that
+function with the :class:`TaskTracker` after marking it done and
+removing it from :attr:`TaskManager.trackers`. :attr:`TaskTracker.done`
+is set and :attr:`TaskTracker.task` already has its status. The object
+:meth:`TaskManager.queue_task` returned stays usable. The call is
+synchronous and runs on the thread that is pruning. That thread is the
+event-loop thread today, because the graph runs there; it may be another
+thread, and the callback cannot assume it is on the loop. If the callback
+raises, the exception propagates to the caller. Every submission that
+prune removed is still marked done, and callbacks after the one that
+raised are not called.
 
 The worker below indexes a catalog. The index task submits one store task per
 page. The caller waits until the index task and those store tasks have

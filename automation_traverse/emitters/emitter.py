@@ -55,12 +55,17 @@ class Emitter(Generic[T]):
 
     .. attribute:: tasks
 
-        Ordered mapping of task instances (type ``T``) run under this emitter
+        Ordered mapping of task instances (type ``T``) started under this
+        emitter that have not been dropped. Entries remain after
+        :meth:`end_task`. :meth:`drop_task` removes one.
+        :class:`~automation_traverse.manager.TaskManager` drops a task when
+        it prunes that task's node.
 
     .. attribute:: context_level
 
         ``int`` context level starting from 0
 
+    .. automethod:: drop_task
     .. automethod:: subcontext
     .. automethod:: pop_subcontext
     .. automethod:: log_message
@@ -88,7 +93,21 @@ class Emitter(Generic[T]):
         """
         Hook that exists to inject some behavior in event of a new test
         *instance* ending.
+
+        This does not remove *instance* from :attr:`tasks`. Teardown can run
+        more than once for a node, so the entry stays until :meth:`drop_task`.
         """
+
+    def drop_task(self, instance: T) -> None:
+        """
+        Remove *instance* from :attr:`tasks`.
+
+        If *instance* is not present, this method does nothing. Subclasses
+        that track tasks outside :attr:`tasks` should override this hook.
+        :meth:`end_task` does not call this method, because teardown can run
+        more than once for the same node.
+        """
+        _ = self.tasks.pop(instance, None)
 
     def subcontext(self) -> None:
         """

@@ -33,8 +33,10 @@ RunnerGraph([Hello()]).run(RunOptions(emitters=[TerminalEmitter()]))
 `TaskManager.queue_task` admits work and returns a `TaskTracker`.
 `run_until_idle` runs everything queued, including tasks those tasks submit,
 and returns when the graph is idle. Tasks that pass the same parent arguments
-share that parent whatever order the keys were written in, and a child uses
-the parent's context so a presented object stays on the context that created it.
+share that parent whatever order the keys were written in. A child logs
+through the parent's context, so a presented object stays on the context that
+created it, and keeps its own config. Config read through a presented entity
+is the parent's.
 
 ```python
 import asyncio
@@ -68,8 +70,21 @@ make check         # format-check + pyright + test (+ docs when wired)
 API docs are built with Sphinx (`docs/conf.py`, root `index.rst`). After
 `make docs`, open `docs/build/index.html`.
 Pull requests from this repository publish a preview at
-https://docs.sudovim.net/automation-traverse/pr/<number>/.
+`https://docs.sudovim.net/automation-traverse/pr/<number>/`.
 That preview is removed after 30 days.
-`master` publishes https://docs.sudovim.net/automation-traverse/latest/.
-A release tag `v<version>` publishes
-https://docs.sudovim.net/automation-traverse/<version>/.
+`master` publishes the latest docs at
+<https://docs.sudovim.net/automation-traverse/latest/>.
+A release tag publishes
+`https://docs.sudovim.net/automation-traverse/<version>/`
+(for example <https://docs.sudovim.net/automation-traverse/1.0.3/>).
+
+## Releases
+
+Published versions are on the
+[GitHub Releases](https://github.com/SudoVim/automation-traverse/releases)
+page. The release workflow creates each release with generated notes.
+
+Call out behavior changes in those notes. Generated notes are pull request
+titles, so name what callers can observe. From now on, a behavior change is
+a minor version bump rather than a patch bump. Tags already published keep
+their numbers.

@@ -503,7 +503,8 @@ class RunnerNode:
 
         The base :class:`Task` node is skipped during execution, so its
         context never owns presented entities. When every real parent
-        already uses one context, the child uses it too.
+        already uses one context, the child logs through it and keeps a
+        copy of its config.
         """
         contexts = [
             parent.task.context
@@ -595,8 +596,8 @@ class RunnerNode:
                 for emitter in opts.emitters or []:
                     emitter.start_task(self.task)
 
-                # Presented entities log on this task's context. A child
-                # already adopted its parent's context in execute_run.
+                # Presented entities stay on the context that created them.
+                # A child logs through its parent and does not retarget them.
                 self.task.patch_attrs(self.run_attrs)
                 self.task.execute_teardown(debug=opts.debug)
                 for emitter in opts.emitters or []:
