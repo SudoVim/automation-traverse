@@ -702,3 +702,160 @@ class TestQueueWhileTheGraphRuns(unittest.TestCase):
         asyncio.run(run())
         self.assertEqual([True, "later"], saw_queued)
         self.assertEqual(RUN_SUCCESS, block.task.status)
+
+
+class TestRunnerLoopRebind(unittest.TestCase):
+    def test_second_event_loop_wakes_trackers(self) -> None:
+        manager = TaskManager()
+
+        async def first() -> None:
+            tracker = manager.queue_task(SimpleTask())
+            await manager.run_until_idle()
+            self.assertTrue(tracker.done.is_set())
+
+        asyncio.run(first())
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        class Block(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                _block_until_released(entered, release)
+
+        async def second() -> None:
+            asyncio.get_running_loop().set_debug(True)
+            tracker = manager.queue_task(Block())
+            finished = asyncio.create_task(manager.run_until_idle())
+            try:
+                while not entered.is_set():
+                    await asyncio.sleep(0.01)
+                waiting = asyncio.create_task(tracker.done.wait())
+                await asyncio.sleep(0)
+                release.set()
+                await asyncio.wait_for(waiting, timeout=2)
+                await asyncio.wait_for(finished, timeout=2)
+            finally:
+                release.set()
+
+        _run(second())
+
+
+class TestGraphRunCancellation(unittest.TestCase):
+    def test_second_cancel_waits_for_the_worker(self) -> None:
+        manager = TaskManager()
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        class Block(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                entered.set()
+                _ = release.wait(timeout=5)
+                finished.set()
+
+        _ = manager.queue_task(Block())
+
+        async def run() -> None:
+            runner = asyncio.create_task(manager.start_runner())
+            try:
+                while not entered.is_set():
+                    await asyncio.sleep(0.01)
+                runner.cancel()
+                await asyncio.sleep(0)
+                runner.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(runner.done())
+                self.assertFalse(finished.is_set())
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(runner, timeout=2)
+            finally:
+                release.set()
+
+        asyncio.run(run())
+        self.assertTrue(finished.is_set())
+
+    def test_new_runner_waits_for_a_cancelled_graph(self) -> None:
+        manager = TaskManager()
+        entered = threading.Event()
+        release = threading.Event()
+        depth = 0
+        peak = 0
+
+        class Block(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                nonlocal depth, peak
+                depth += 1
+                peak = max(peak, depth)
+                entered.set()
+                _ = release.wait(timeout=5)
+                depth -= 1
+
+        _ = manager.queue_task(Block())
+
+        async def run() -> None:
+            nonlocal depth, peak
+            first = asyncio.create_task(manager.start_runner())
+            try:
+                while not entered.is_set():
+                    await asyncio.sleep(0.01)
+                first.cancel()
+                second = asyncio.create_task(manager.start_runner())
+                await asyncio.sleep(0.05)
+                self.assertEqual(1, depth)
+                self.assertFalse(second.done())
+                release.set()
+                with suppress(asyncio.CancelledError):
+                    await asyncio.wait_for(first, timeout=2)
+                await asyncio.sleep(0.05)
+                self.assertEqual(1, peak)
+                second.cancel()
+                with suppress(asyncio.CancelledError):
+                    await second
+            finally:
+                release.set()
+
+        asyncio.run(run())
+        self.assertEqual(1, peak)
+
+    def test_graph_error_after_cancel_is_chained(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+
+        class Exploding(TaskManager):
+            def run(self, opts: RunOptions | None = None) -> bool:
+                entered.set()
+                _ = release.wait(timeout=5)
+                raise RuntimeError("boom")
+
+        manager = Exploding()
+        _ = manager.queue_task(SimpleTask())
+
+        async def run() -> None:
+            runner = asyncio.create_task(manager.start_runner())
+            try:
+                while not entered.is_set():
+                    await asyncio.sleep(0.01)
+                runner.cancel()
+                release.set()
+                with self.assertRaises(asyncio.CancelledError) as caught:
+                    await asyncio.wait_for(runner, timeout=2)
+            finally:
+                release.set()
+
+            # 3.11+ surfaces the CancelledError we raised. 3.10 wraps it and
+            # keeps that error as __context__.
+            chained = caught.exception
+            cause = chained.__cause__
+            if cause is None and chained.__context__ is not None:
+                cause = chained.__context__.__cause__
+            self.assertIsInstance(cause, RuntimeError)
+            self.assertEqual("boom", str(cause))
+
+        asyncio.run(run())

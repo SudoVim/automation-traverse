@@ -85,6 +85,7 @@ class TaskManager(RunnerGraph):
     _lock: threading.Lock
     _loop: Optional[asyncio.AbstractEventLoop]
     _work: asyncio.Event
+    _inflight: Optional[asyncio.Task[bool]]
 
     def __init__(self) -> None:
         super().__init__([])
@@ -93,10 +94,11 @@ class TaskManager(RunnerGraph):
         self._queued_ids = set()
         self._trackers_by_task = {}
         self._lock = threading.Lock()
-        # Loop that owns TaskTracker.done waiters. Pinned by queue_task or
-        # by the first run_until_idle / start_runner call.
+        # Loop that owns TaskTracker.done waiters. Rebound to the running
+        # loop each time run_until_idle or start_runner starts.
         self._loop = None
         self._work = asyncio.Event()
+        self._inflight = None
         self.queue = _TaskQueue(self._signal_work)
 
     def _signal_work(self) -> None:
@@ -104,15 +106,15 @@ class TaskManager(RunnerGraph):
 
     def _bind_runner_loop(self) -> None:
         """
-        Remember the loop running the manager and attach trackers that
-        were submitted before any loop existed.
+        Point the manager and its trackers at the loop that is running now.
         """
-        if self._loop is None:
-            self._loop = asyncio.get_running_loop()
-
-        loop = self._loop
-        for tracker in self.trackers.values():
-            tracker._bind_loop(loop)  # pyright: ignore[reportPrivateUsage]
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            if self._loop is not None and self._loop is not loop:
+                self._work = asyncio.Event()
+            self._loop = loop
+            for tracker in self.trackers.values():
+                tracker._bind_loop(loop)  # pyright: ignore[reportPrivateUsage]
 
     def queue_task(self, task: Task) -> "TaskTracker":
         """
@@ -123,13 +125,12 @@ class TaskManager(RunnerGraph):
         a task that is already running, to add work to the current run.
         Safe to call from the event loop while the graph runs on a worker.
         """
-        if self._loop is None:
-            self._loop = _running_loop()
-
         task_uuid = uuid.uuid4()
         tracker = TaskTracker(task_uuid, task)
-        tracker._bind_loop(self._loop)  # pyright: ignore[reportPrivateUsage]
         with self._lock:
+            if self._loop is None:
+                self._loop = _running_loop()
+            tracker._bind_loop(self._loop)  # pyright: ignore[reportPrivateUsage]
             self.trackers[task_uuid] = tracker
             self._trackers_by_task[id(task)] = tracker
 
@@ -234,20 +235,64 @@ class TaskManager(RunnerGraph):
             if was_queued:
                 self.queue.task_done()
 
+    async def _await_inflight(self) -> None:
+        """
+        Wait until any graph started earlier has finished.
+
+        A cancel here does not start another graph. The earlier run keeps
+        going under the task that started it.
+        """
+        while True:
+            inflight = self._inflight
+            if inflight is None or inflight.done():
+                return
+            try:
+                _ = await asyncio.shield(inflight)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                return
+
+    async def _wait_out_graph(self, graph: asyncio.Task[bool]) -> None:
+        """Wait until *graph* finishes, including across further cancels."""
+        while not graph.done():
+            try:
+                _ = await asyncio.shield(graph)
+            except asyncio.CancelledError:
+                continue
+
+        if graph.cancelled():
+            return
+        exc = graph.exception()
+        if exc is not None:
+            raise exc
+
     async def _run_graph(self, opts: RunOptions) -> None:
         """
         Run the graph on a worker thread.
 
+        A second :meth:`start_runner` or :meth:`run_until_idle` waits until
+        this run finishes, so two graphs never mutate the manager at once.
         Cancellation waits until this run returns, so teardown still runs,
-        and is then propagated. The event loop can service other coroutines
-        while that run is in progress.
+        and is then propagated. A further cancel does not abandon the worker.
+        If the run raises after a cancel, that error is chained on the
+        :exc:`asyncio.CancelledError`.
         """
+        await self._await_inflight()
         graph = asyncio.create_task(asyncio.to_thread(self.run, opts))
+        self._inflight = graph
         try:
-            _ = await asyncio.shield(graph)
-        except asyncio.CancelledError:
-            _ = await graph
-            raise
+            try:
+                _ = await asyncio.shield(graph)
+            except asyncio.CancelledError as cancel:
+                try:
+                    await self._wait_out_graph(graph)
+                except Exception as exc:
+                    raise cancel from exc
+                raise cancel
+        finally:
+            if self._inflight is graph:
+                self._inflight = None
 
     async def run_until_idle(self, opts: Optional[RunOptions] = None) -> None:
         """
@@ -284,6 +329,8 @@ class TaskManager(RunnerGraph):
         The graph runs on a worker thread. This coroutine does not block
         the event loop for the duration of a task. Cancelling it finishes
         the current graph run, then raises :exc:`asyncio.CancelledError`.
+        Starting another runner while that run is still finishing waits
+        for it instead of running a second graph.
         """
         self._bind_runner_loop()
         opts = opts or RunOptions()
@@ -325,7 +372,7 @@ class TaskTracker:
         self._loop = None
 
     def _bind_loop(self, loop: Optional[asyncio.AbstractEventLoop]) -> None:
-        if self._loop is None and loop is not None:
+        if loop is not None:
             self._loop = loop
 
     def _set_done(self) -> None:
