@@ -153,7 +153,8 @@ responses.
 A request that names a task by ``module.Class`` can be turned into one of
 those submissions with :func:`~automation_traverse.discover.walk_tasks`. Keep
 only the names the worker should accept, construct the class with the request
-arguments, and queue the instance:
+arguments, and queue the instance. Pass ``include_on_demand=True`` to also
+yield classes marked ``ON_DEMAND``; the default walk leaves those out:
 
 .. code-block:: python
 

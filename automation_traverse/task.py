@@ -140,6 +140,7 @@ class Task(metaclass=TaskMeta):
     When defining a Task, you can optionally define any of the following:
 
     .. autoattribute:: DISCOVER
+    .. autoattribute:: ON_DEMAND
     .. autoattribute:: ARGUMENTS
     .. autoattribute:: CONFIG_DEFAULTS
     .. autoattribute:: PRESENTED_ATTRS
@@ -147,6 +148,9 @@ class Task(metaclass=TaskMeta):
     For the :attr:`DISCOVER` attribute, this value should be set to ``True``
     if the task should be discovered as runnable. Base classes that merely
     provide setup to use an entity should have this value set to ``False``.
+    Set :attr:`ON_DEMAND` to ``True`` and leave :attr:`DISCOVER` false when
+    the task is runnable on demand: a caller can select it by name, and a
+    default suite walk does not pick it up.
 
     The :attr:`ARGUMENTS` attribute should be a flat ``dict`` mapping argument
     keys to argument types. Each value should only be a numerical, boolean,
@@ -197,6 +201,9 @@ class Task(metaclass=TaskMeta):
 
     #: whether or not this task should be discoverable and runnable
     DISCOVER: bool = False
+
+    #: runnable when selected by name, and omitted from a default suite walk
+    ON_DEMAND: bool = False
 
     #: arguments that this task takes unique from any of its parents
     ARGUMENTS: Dict[str, Union[int, float, bool, str, None]] = {}

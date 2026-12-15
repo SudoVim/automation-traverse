@@ -8,8 +8,8 @@ Automation Traverse
 
 The main workflow is:
 
-1. Subclass :class:`task.Task`, optionally setting ``DISCOVER``, ``ARGUMENTS``,
-   ``CONFIG_DEFAULTS``, and ``PRESENTED_ATTRS``.
+1. Subclass :class:`task.Task`, optionally setting ``DISCOVER``, ``ON_DEMAND``,
+   ``ARGUMENTS``, ``CONFIG_DEFAULTS``, and ``PRESENTED_ATTRS``.
 2. Put runnable tasks into a :class:`runner.RunnerGraph`.
 3. Attach one or more :class:`emitters.Emitter` implementations via
    :class:`runner.RunOptions` and call :meth:`runner.RunnerGraph.run`.
@@ -24,8 +24,10 @@ through that parent's context and keeps its own config. A presented entity
 stays on the context that created it, so config read through that entity is
 the parent's, not the child's. The base :class:`task.Task` node is skipped
 during execution to avoid empty log spam.
-Discovery via :func:`discover.walk_tasks` only yields classes with
-``DISCOVER = True`` unless ``discover_all`` is set.
+Discovery via :func:`discover.walk_tasks` yields classes with
+``DISCOVER = True``. Pass ``include_on_demand=True`` to also yield classes
+with ``ON_DEMAND = True``; a default suite walk leaves those out. Base
+classes with both flags false stay hidden unless ``discover_all`` is set.
 
 
 .. toctree::

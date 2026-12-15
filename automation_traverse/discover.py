@@ -70,18 +70,27 @@ def walk_object(obj: Any) -> Iterator[Any]:
 def walk_tasks(
     start_point: str,
     discover_all: bool = False,
+    include_on_demand: bool = False,
 ) -> Iterator[Tuple[str, str, Type[Task]]]:
     """
     Walk over a module and return its tasks
 
     :param bool discover_all: whether or not to discover tasks not marked
         as discoverable
+    :param bool include_on_demand: also yield tasks marked ``ON_DEMAND``.
+        A default suite walk leaves those out. Classes with ``DISCOVER``
+        and ``ON_DEMAND`` both false stay hidden unless ``discover_all``
+        is set.
     """
     for modulepath, module in walk_modules(start_point):
         for objname, obj in walk_object(module):
             if (
                 isinstance(obj, type)
                 and issubclass(obj, Task)
-                and (discover_all or obj.DISCOVER)
+                and (
+                    discover_all
+                    or obj.DISCOVER
+                    or (include_on_demand and obj.ON_DEMAND)
+                )
             ):
                 yield modulepath, objname, obj

@@ -53,4 +53,6 @@ class TestTaskMetaInheritance(unittest.TestCase):
 
     def test_base_task_discover_false(self) -> None:
         self.assertFalse(Task.DISCOVER)
+        self.assertFalse(Task.ON_DEMAND)
         self.assertTrue(ChildTask.DISCOVER)
+        self.assertFalse(ChildTask.ON_DEMAND)
