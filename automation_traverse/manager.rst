@@ -48,6 +48,20 @@ keep running while a task is in progress. Await the tracker from that loop.
 :attr:`TaskTracker.done` stays an :class:`asyncio.Event` and is set on that loop.
 :attr:`TaskManager.queue` is a :class:`queue.Queue` shared with that worker.
 
+Pass ``on_done`` as a keyword to :class:`TaskManager` to act on each
+submission as it finishes. :meth:`TaskManager.prune_tasks` calls that
+function with the :class:`TaskTracker` after marking it done and
+removing it from :attr:`TaskManager.trackers`. :attr:`TaskTracker.done`
+is set and :attr:`TaskTracker.task` already has its status. The object
+:meth:`TaskManager.queue_task` returned stays usable. The call is
+synchronous and runs on the thread that is pruning. During
+:meth:`TaskManager.run_until_idle` and :meth:`TaskManager.start_runner`
+that thread is the worker running the graph, not the event loop, so the
+callback cannot assume it is on the loop. If the callback raises, the
+exception propagates to the caller. Every submission that prune removed
+is still marked done, and callbacks after the one that raised are not
+called.
+
 The worker below indexes a catalog. The index task submits one store task per
 page. The caller waits until the index task and those store tasks have
 finished, then reads the stored flag from a small emitter that records

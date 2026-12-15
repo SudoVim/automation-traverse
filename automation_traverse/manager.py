@@ -2,7 +2,7 @@ import asyncio
 import queue as _queue
 import threading
 import uuid
-from typing import Any, Callable, Dict, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from typing_extensions import override
 
@@ -62,6 +62,12 @@ class TaskManager(RunnerGraph):
     worker thread, so the event loop stays free while a task runs.
     :meth:`queue_task` is safe to call from that loop during a run.
 
+    Pass ``on_done`` as a keyword to be called with each
+    :class:`TaskTracker` that :meth:`prune_tasks` marks done. The callback
+    runs on the thread that is pruning. During those runner methods that
+    thread is the worker, not the event loop.
+
+    .. autoattribute:: on_done
     .. autoattribute:: trackers
     .. autoattribute:: queue
 
@@ -73,6 +79,10 @@ class TaskManager(RunnerGraph):
     .. automethod:: run_until_idle
     .. automethod:: start_runner
     """
+
+    #: called with each tracker :meth:`prune_tasks` marks done. During a
+    #: runner that thread is the worker, not the event loop.
+    on_done: Optional[Callable[["TaskTracker"], None]]
 
     #: only queued or running submissions, keyed by tracker UUID
     trackers: Dict[uuid.UUID, "TaskTracker"]
@@ -87,9 +97,12 @@ class TaskManager(RunnerGraph):
     _work: asyncio.Event
     _inflight: Optional[asyncio.Task[bool]]
 
-    def __init__(self) -> None:
+    def __init__(
+        self, *, on_done: Optional[Callable[["TaskTracker"], None]] = None
+    ) -> None:
         super().__init__([])
 
+        self.on_done = on_done
         self.trackers = {}
         self._queued_ids = set()
         self._trackers_by_task = {}
@@ -218,7 +231,18 @@ class TaskManager(RunnerGraph):
         the object :meth:`queue_task` returned, including the task and its
         status. ``done`` is set on the loop that owns the tracker's waiters,
         which may be a different thread from the one running the graph.
+        :attr:`on_done` is then called once with each of those trackers, in
+        the order the nodes were removed. The callback runs on this thread.
+        During :meth:`run_until_idle` and :meth:`start_runner` that thread
+        is the worker running the graph, not the event loop.
+
+        Marking the submissions done and removing them from :attr:`trackers`
+        finishes before any callback runs, so a callback that raises still
+        leaves every submission removed by this call marked done and
+        forgotten. The exception propagates, and callbacks later in that
+        same call are not run.
         """
+        finished: List["TaskTracker"] = []
         for node in self.clean_graph():
             task_id = id(node.task)
             with self._lock:
@@ -231,9 +255,16 @@ class TaskManager(RunnerGraph):
 
             if tracker is not None:
                 tracker._set_done()  # pyright: ignore[reportPrivateUsage]
+                finished.append(tracker)
 
             if was_queued:
                 self.queue.task_done()
+
+        if self.on_done is None:
+            return
+
+        for tracker in finished:
+            self.on_done(tracker)
 
     async def _await_inflight(self) -> None:
         """
@@ -376,7 +407,30 @@ class TaskTracker:
             self._loop = loop
 
     def _set_done(self) -> None:
-        _call_on_loop(self._loop, self.done.set)
+        """
+        Set :attr:`done` on the tracker's loop and return once that has happened.
+
+        ``on_done`` runs after this returns, on the pruning thread, and
+        callers observe ``done`` as already set.
+        """
+        loop = self._loop
+        if loop is None or _running_loop() is loop or not loop.is_running():
+            self.done.set()
+            return
+
+        ready = threading.Event()
+
+        def mark() -> None:
+            self.done.set()
+            ready.set()
+
+        try:
+            _ = loop.call_soon_threadsafe(mark)
+        except RuntimeError:
+            self.done.set()
+            return
+
+        _ = ready.wait()
 
     def __await__(self) -> Any:
         return self.done.wait().__await__()
