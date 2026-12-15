@@ -74,7 +74,7 @@ class TaskManager(RunnerGraph):
     .. automethod:: start_runner
     """
 
-    #: mapping of tracker UUID to its tracking object
+    #: only queued or running submissions, keyed by tracker UUID
     trackers: Dict[uuid.UUID, "TaskTracker"]
 
     #: tasks waiting to be admitted to the graph
@@ -213,8 +213,10 @@ class TaskManager(RunnerGraph):
 
         Each removed node that came from :attr:`queue` is marked done on its
         :class:`TaskTracker` and on the queue, once that node is removed.
-        ``done`` is set on the loop that owns the tracker's waiters, which
-        may be a different thread from the one running the graph.
+        That tracker is removed from :attr:`trackers`. The caller still holds
+        the object :meth:`queue_task` returned, including the task and its
+        status. ``done`` is set on the loop that owns the tracker's waiters,
+        which may be a different thread from the one running the graph.
         """
         for node in self.clean_graph():
             task_id = id(node.task)
@@ -223,6 +225,8 @@ class TaskManager(RunnerGraph):
                 was_queued = task_id in self._queued_ids
                 if was_queued:
                     self._queued_ids.remove(task_id)
+                if tracker is not None:
+                    _ = self.trackers.pop(tracker.task_uuid, None)
 
             if tracker is not None:
                 tracker._set_done()  # pyright: ignore[reportPrivateUsage]

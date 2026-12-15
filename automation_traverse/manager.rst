@@ -38,6 +38,9 @@ were written in, and each child uses that parent's context.
 
 A process that must accept later submissions keeps one :class:`TaskManager`
 and runs :meth:`TaskManager.start_runner` until the process cancels it.
+:attr:`TaskManager.trackers` holds only submissions that are queued or
+running. The :class:`TaskTracker` returned by :meth:`TaskManager.queue_task`
+stays usable after that submission is removed.
 
 :meth:`TaskManager.run_until_idle` and :meth:`TaskManager.start_runner` run
 the graph on a worker thread, so other coroutines on the same event loop
