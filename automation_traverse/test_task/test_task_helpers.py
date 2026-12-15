@@ -1,3 +1,5 @@
+import json
+import tempfile
 import unittest
 from typing import Any, List
 from unittest.mock import MagicMock, create_autospec
@@ -101,16 +103,22 @@ class TestUseContext(unittest.TestCase):
 
         child.use_context(holder.context)
 
-        self.assertIs(holder.context, child.context)
+        self.assertIs(holder.context, child.context.shared_context)
+        self.assertIsNot(holder.context, child.context)
+        self.assertIsNot(holder.context.config, child.context.config)
         self.assertEqual("kept", child.context.config["overridden"])
         self.assertEqual("kept-parent", child.context.config["parent_key"])
         self.assertEqual("child_val", child.context.config["child_key"])
+        self.assertNotIn("child_key", holder.context.config)
+        self.assertEqual("kept", holder.context.config["overridden"])
         self.assertEqual([emitter], holder.context.emitters)
+        self.assertIs(holder.context.emitters, child.context.emitters)
 
         child.use_context(holder.context)
         self.assertEqual([emitter], holder.context.emitters)
+        self.assertEqual("child_val", child.context.config["child_key"])
 
-    def test_fills_a_missing_nested_key(self) -> None:
+    def test_fills_a_missing_nested_key_on_the_child_copy(self) -> None:
         holder = SuccessTask()
         holder.context.config["db"] = {"host": "kept"}
 
@@ -119,8 +127,72 @@ class TestUseContext(unittest.TestCase):
 
         nested = Nested()
         nested.use_context(holder.context)
-        self.assertEqual("kept", holder.context.config["db"]["host"])
-        self.assertEqual(5432, holder.context.config["db"]["port"])
+        self.assertEqual("kept", nested.context.config["db"]["host"])
+        self.assertEqual(5432, nested.context.config["db"]["port"])
+        self.assertEqual({"host": "kept"}, dict(holder.context.config["db"]))
+        self.assertIsNot(holder.context.config["db"], nested.context.config["db"])
+
+    def test_siblings_keep_their_own_defaults(self) -> None:
+        holder = SuccessTask()
+
+        class OnlyA(Task):
+            CONFIG_DEFAULTS = {"onlyA": "a", "clash": "from-a"}
+
+        class OnlyB(Task):
+            CONFIG_DEFAULTS = {"onlyB": "b", "clash": "from-b"}
+
+        earlier = OnlyB()
+        later = OnlyA()
+        earlier.use_context(holder.context)
+        later.use_context(holder.context)
+
+        self.assertEqual("b", earlier.context.config["onlyB"])
+        self.assertNotIn("onlyA", earlier.context.config)
+        self.assertEqual("from-b", earlier.context.config["clash"])
+        self.assertEqual("a", later.context.config["onlyA"])
+        self.assertNotIn("onlyB", later.context.config)
+        self.assertEqual("from-a", later.context.config["clash"])
+        self.assertNotIn("onlyA", holder.context.config)
+        self.assertNotIn("onlyB", holder.context.config)
+        self.assertNotIn("clash", holder.context.config)
+
+    def test_logs_through_the_shared_context(self) -> None:
+        holder = SuccessTask()
+        emitter = MagicMock()
+        holder.add_emitter(emitter)
+        child = ChildTask()
+        child.use_context(holder.context)
+
+        child.context.log_info("hello")
+        emitter.log_message.assert_called()
+        with child.context.subcontext("inner"):
+            self.assertEqual(1, holder.context.log_position)
+
+        self.assertEqual(0, holder.context.log_position)
+        child.context.pop_subcontext(0)
+        emitter.pop_subcontext.assert_called_with(0)
+
+    def test_set_config_filepath_stays_on_the_child(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent_file = f"{directory}/parent.json"
+            child_file = f"{directory}/child.json"
+            with open(parent_file, "w", encoding="utf-8") as parent_obj:
+                json.dump({"fromFile": "parent"}, parent_obj)
+            with open(child_file, "w", encoding="utf-8") as child_obj:
+                json.dump({"fromFile": "child"}, child_obj)
+
+            holder = SuccessTask()
+            holder.set_config_filepath(parent_file)
+            child = ChildTask()
+            child.use_context(holder.context)
+            child.set_config_filepath(child_file)
+
+            self.assertEqual(parent_file, holder.context.config.filepath)
+            self.assertEqual("parent", holder.context.config["fromFile"])
+            self.assertNotIn("child_key", holder.context.config)
+            self.assertEqual(child_file, child.context.config.filepath)
+            self.assertEqual("child", child.context.config["fromFile"])
+            self.assertEqual("child_val", child.context.config["child_key"])
 
 
 class TestPatchAttrs(unittest.TestCase):
@@ -134,6 +206,21 @@ class TestPatchAttrs(unittest.TestCase):
         self.assertEqual(1, task.presented)  # type: ignore[attr-defined]
         self.assertIs(obj, task.entity)  # type: ignore[attr-defined]
         self.assertIs(task.context, obj.context)
+
+    def test_shared_child_leaves_an_existing_entity_context(self) -> None:
+        holder = SuccessTask()
+        child = ChildTask()
+        child.use_context(holder.context)
+        entity = AttrObj()
+        entity.context = holder.context
+        unset = AttrObj()
+        unset.context = None
+
+        child.patch_attrs({"entity": entity, "unset": unset})
+
+        self.assertIs(holder.context, entity.context)
+        self.assertIs(holder.context, unset.context)
+        self.assertIsNot(child.context, entity.context)
 
 
 class TestClone(unittest.TestCase):

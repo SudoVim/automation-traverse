@@ -13,7 +13,9 @@ manager
    that queue, including tasks submitted while a node is running, and returns
    when the graph is idle. :meth:`TaskManager.start_runner` keeps admitting
    tasks until it is cancelled. Finished nodes are removed with
-   :meth:`RunnerGraph.clean_graph`.
+   :meth:`RunnerGraph.clean_graph`. :meth:`TaskManager.prune_tasks` drops
+   each removed task from the emitters on the
+   :class:`~automation_traverse.runner.RunOptions` the manager ran with.
 
 Usage
 =====
@@ -27,14 +29,18 @@ Awaiting the tracker waits on the same completion as :attr:`TaskTracker.done`.
 A dict passed to :meth:`~automation_traverse.task.Task.log_response` is
 delivered to the emitters on :class:`~automation_traverse.runner.RunOptions`.
 
-:meth:`TaskManager.run_until_idle` and :meth:`TaskManager.start_runner` both
-set ``between_tasks`` on the options they are given. When a node finishes,
-every task already on :attr:`TaskManager.queue` is added to the graph before
-the next node runs. A task submits that follow-up work by calling
-:meth:`TaskManager.queue_task` from ``run``. Each submission is its own run,
-including a second submission of the same class and arguments. Children that
-pass the same parent arguments share one parent, whatever order those keys
-were written in, and each child uses that parent's context.
+:meth:`TaskManager.run_until_idle` and :meth:`TaskManager.start_runner` copy
+the options they are given and leave that object unchanged. The copy calls
+the caller's ``between_tasks`` hook, if one was set, and then
+:meth:`TaskManager.between_tasks`. When a node finishes, every task already
+on :attr:`TaskManager.queue` is added to the graph before the next node
+runs. A task submits that follow-up work by calling
+:meth:`TaskManager.queue_task` from ``run``, and a caller's hook can queue
+work the same way. Each submission is its own run, including a second
+submission of the same class and arguments. Children that pass the same
+parent arguments share one parent, whatever order those keys were written
+in. Each child logs through that parent's context and keeps its
+own config. Config read through a presented entity is the parent's.
 
 A process that must accept later submissions keeps one :class:`TaskManager`
 and runs :meth:`TaskManager.start_runner` until the process cancels it.

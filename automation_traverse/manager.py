@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import queue as _queue
 import threading
 import uuid
@@ -96,6 +97,7 @@ class TaskManager(RunnerGraph):
     _loop: Optional[asyncio.AbstractEventLoop]
     _work: asyncio.Event
     _inflight: Optional[asyncio.Task[bool]]
+    _run_opts: Optional[RunOptions]
 
     def __init__(
         self, *, on_done: Optional[Callable[["TaskTracker"], None]] = None
@@ -112,6 +114,8 @@ class TaskManager(RunnerGraph):
         self._loop = None
         self._work = asyncio.Event()
         self._inflight = None
+        # Emitters from the RunOptions this manager last used to run.
+        self._run_opts = None
         self.queue = _TaskQueue(self._signal_work)
 
     def _signal_work(self) -> None:
@@ -128,6 +132,18 @@ class TaskManager(RunnerGraph):
             self._loop = loop
             for tracker in self.trackers.values():
                 tracker._bind_loop(loop)  # pyright: ignore[reportPrivateUsage]
+
+    def _remember_run_options(self, opts: Optional[RunOptions]) -> RunOptions:
+        """
+        Keep *opts* so :meth:`prune_tasks` can drop tasks from its emitters.
+        """
+        opts = opts or RunOptions()
+        self._run_opts = opts
+        return opts
+
+    @override
+    def run(self, opts: Optional[RunOptions] = None) -> bool:
+        return super().run(self._remember_run_options(opts))
 
     def queue_task(self, task: Task) -> "TaskTracker":
         """
@@ -202,8 +218,10 @@ class TaskManager(RunnerGraph):
         """
         Prune finished nodes, then admit every task already on :attr:`queue`.
 
-        :class:`~automation_traverse.runner.RunnerNode` calls this between
-        nodes when :meth:`start_runner` has installed it on :class:`RunOptions`.
+        :meth:`run_until_idle` and :meth:`start_runner` call this after the
+        caller's ``between_tasks`` hook on
+        :class:`~automation_traverse.runner.RunOptions`. The caller's hook
+        is skipped when it was not set.
         """
         self.prune_tasks()
         self.find_available_tasks()
@@ -225,6 +243,11 @@ class TaskManager(RunnerGraph):
         """
         Remove finished nodes from the graph.
 
+        Each removed node's task, including a parent task removed with it,
+        is dropped from the emitters on the
+        :class:`~automation_traverse.runner.RunOptions` this manager last
+        used to run.
+
         Each removed node that came from :attr:`queue` is marked done on its
         :class:`TaskTracker` and on the queue, once that node is removed.
         That tracker is removed from :attr:`trackers`. The caller still holds
@@ -236,12 +259,14 @@ class TaskManager(RunnerGraph):
         During :meth:`run_until_idle` and :meth:`start_runner` that thread
         is the worker running the graph, not the event loop.
 
-        Marking the submissions done and removing them from :attr:`trackers`
-        finishes before any callback runs, so a callback that raises still
-        leaves every submission removed by this call marked done and
-        forgotten. The exception propagates, and callbacks later in that
-        same call are not run.
+        Marking the submissions done, removing them from :attr:`trackers`,
+        and dropping their tasks from those emitters finishes before any
+        callback runs, so a callback that raises still leaves every
+        submission removed by this call marked done, forgotten, and dropped
+        from the emitters. The exception propagates, and callbacks later in
+        that same call are not run.
         """
+        emitters = self._run_opts.emitters if self._run_opts is not None else None
         finished: List["TaskTracker"] = []
         for node in self.clean_graph():
             task_id = id(node.task)
@@ -259,6 +284,9 @@ class TaskManager(RunnerGraph):
 
             if was_queued:
                 self.queue.task_done()
+
+            for emitter in emitters or []:
+                emitter.drop_task(node.task)
 
         if self.on_done is None:
             return
@@ -325,21 +353,44 @@ class TaskManager(RunnerGraph):
             if self._inflight is graph:
                 self._inflight = None
 
+    def _with_between_tasks(self, opts: Optional[RunOptions]) -> RunOptions:
+        """
+        Copy *opts* and chain its ``between_tasks`` hook with :meth:`between_tasks`.
+
+        The caller's hook runs first, so work it queues is admitted in that
+        same step. The caller's object is left unchanged. ``None`` starts
+        from a new :class:`~automation_traverse.runner.RunOptions`.
+
+        The copy is remembered for :meth:`prune_tasks`, so finished tasks are
+        dropped from its emitters.
+        """
+        opts = copy.copy(opts) if opts else RunOptions()
+        user_hook = opts.between_tasks
+
+        def hook() -> None:
+            if user_hook is not None:
+                user_hook()
+            self.between_tasks()
+
+        opts.between_tasks = hook
+        return self._remember_run_options(opts)
+
     async def run_until_idle(self, opts: Optional[RunOptions] = None) -> None:
         """
         Run every queued task and return when the graph is idle.
 
         Tasks queued before this call, and tasks queued from a running
-        task, are admitted and run. Sets ``opts.between_tasks`` to
-        :meth:`between_tasks`. A process that stays up for later
-        submissions uses :meth:`start_runner`.
+        task, are admitted and run. The caller's *opts* are copied and left
+        unchanged. On the copy, ``between_tasks`` runs the caller's hook, if
+        one was set, and then :meth:`between_tasks`. That copy is kept so
+        :meth:`prune_tasks` drops finished tasks from its emitters. A process
+        that stays up for later submissions uses :meth:`start_runner`.
 
         The graph runs on a worker thread. This coroutine does not block
         the event loop for the duration of a task.
         """
         self._bind_runner_loop()
-        opts = opts or RunOptions()
-        opts.between_tasks = self.between_tasks
+        opts = self._with_between_tasks(opts)
         while True:
             self.prune_tasks()
             self.find_available_tasks()
@@ -352,10 +403,13 @@ class TaskManager(RunnerGraph):
         """
         Run queued tasks until cancelled.
 
-        Sets ``opts.between_tasks`` to :meth:`between_tasks` so tasks queued
-        while a run is in progress are admitted between nodes. Each iteration
-        waits until the graph has work, then runs it to completion. A batch
-        that should run and then return uses :meth:`run_until_idle`.
+        The caller's *opts* are copied and left unchanged. On the copy,
+        ``between_tasks`` runs the caller's hook, if one was set, and then
+        :meth:`between_tasks`, so tasks queued while a run is in progress
+        are admitted between nodes. That copy is kept so :meth:`prune_tasks`
+        drops finished tasks from its emitters. Each iteration waits until the
+        graph has work, then runs it to completion. A batch that should run
+        and then return uses :meth:`run_until_idle`.
 
         The graph runs on a worker thread. This coroutine does not block
         the event loop for the duration of a task. Cancelling it finishes
@@ -364,8 +418,7 @@ class TaskManager(RunnerGraph):
         for it instead of running a second graph.
         """
         self._bind_runner_loop()
-        opts = opts or RunOptions()
-        opts.between_tasks = self.between_tasks
+        opts = self._with_between_tasks(opts)
         while True:
             await self.find_task()
             assert self.root is not None

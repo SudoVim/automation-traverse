@@ -10,5 +10,6 @@ Classes
 =======
 
 .. autoclass:: TraverseContext
+.. autoclass:: SharedLogContext
 .. autoclass:: TraverseSubcontext
 .. autoclass:: TraverseFile

@@ -19,9 +19,11 @@ The main workflow is:
    :ref:`automation_traverse-manager`.
 
 Parent classes listed by :class:`task.TaskMeta` become graph parents. Children
-that pass the same parent arguments share one parent node, and each child uses
-that parent's context. The base :class:`task.Task` node is skipped during
-execution to avoid empty log spam.
+that pass the same parent arguments share one parent node. Each child logs
+through that parent's context and keeps its own config. A presented entity
+stays on the context that created it, so config read through that entity is
+the parent's, not the child's. The base :class:`task.Task` node is skipped
+during execution to avoid empty log spam.
 Discovery via :func:`discover.walk_tasks` only yields classes with
 ``DISCOVER = True`` unless ``discover_all`` is set.
 

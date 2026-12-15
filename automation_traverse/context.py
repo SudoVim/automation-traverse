@@ -1,6 +1,6 @@
 from typing import IO, Any, Dict, Generic, List, Optional, Type
 
-from automation_entities.context import Context, Subcontext
+from automation_entities.context import Config, Context, Subcontext
 from typing_extensions import override
 
 from .emitters import Emitter, LogLevel, T
@@ -138,6 +138,49 @@ class TraverseContext(Context, Generic[T]):
         """
         for emitter in self.emitters:
             emitter.log_response(task, response)
+
+
+class SharedLogContext(TraverseContext[T]):
+    """
+    Context that logs through another context and keeps its own config.
+
+    .. autoattribute:: shared_context
+
+    :attr:`emitters` is :attr:`shared_context`'s list, and subcontexts open
+    on :attr:`shared_context`, so log nesting stays on that context.
+    :attr:`automation_entities.context.Context.config` is a separate copy.
+    Presented entities stay on :attr:`shared_context`, so config read
+    through one of them is that context's config, not this copy.
+    """
+
+    #: context that owns emitters, subcontexts, and presented entities
+    shared_context: "TraverseContext[T]"
+
+    config: Config
+
+    emitters: List[Emitter[T]]
+
+    def __init__(self, shared_context: "TraverseContext[T]", config: Config) -> None:
+        super().__init__()  # pyright: ignore[reportUnknownMemberType]
+        self.shared_context = shared_context
+        self.config = config
+        self.emitters = shared_context.emitters
+
+    @override
+    def subcontext(
+        self, message: str, log_level: LogLevel = LogLevel.INFO
+    ) -> "TraverseSubcontext[T]":
+        """
+        Open a subcontext on :attr:`shared_context`.
+        """
+        return self.shared_context.subcontext(message, log_level)
+
+    @override
+    def pop_subcontext(self, context_level: int) -> None:
+        """
+        Pop :attr:`shared_context` back to *context_level*.
+        """
+        self.shared_context.pop_subcontext(context_level)
 
 
 class TraverseSubcontext(Subcontext, Generic[T]):

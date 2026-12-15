@@ -2,6 +2,7 @@ import unittest
 from typing import List
 from unittest.mock import MagicMock
 
+from ..emitters.emitter import Emitter
 from ..runner import FinishRun, RunnerGraph, RunOptions, StopRun
 from ..task import RUN_CATASTROPHIC, RUN_FAIL, RUN_SKIP, Task
 from .common import (
@@ -167,6 +168,12 @@ class TestEmitterHooks(unittest.TestCase):
         self.assertTrue(any(isinstance(t, LeafTask) for t in start_tasks))
         self.assertTrue(any(isinstance(t, LeafTask) for t in end_tasks))
         emitter.finalize.assert_called_once_with()
+
+    def test_end_task_leaves_tasks_recorded(self) -> None:
+        emitter = Emitter()
+        graph = RunnerGraph([LeafTask()])
+        self.assertTrue(graph.run(make_opts(emitters=[emitter])))
+        self.assertTrue(any(isinstance(task, LeafTask) for task in emitter.tasks))
 
 
 class TestCleanResetRerun(unittest.TestCase):
