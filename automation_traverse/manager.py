@@ -2,6 +2,8 @@ import uuid
 from asyncio import Event, Queue, QueueEmpty
 from typing import Any, Callable, Dict, List, Optional, Set
 
+from typing_extensions import override
+
 from automation_traverse.runner import RunnerGraph, RunOptions
 from automation_traverse.task import Task
 
@@ -40,6 +42,7 @@ class TaskManager(RunnerGraph):
 
     _queued_ids: Set[int]
     _trackers_by_task: Dict[int, "TaskTracker"]
+    _run_opts: Optional[RunOptions]
 
     def __init__(
         self, *, on_done: Optional[Callable[["TaskTracker"], None]] = None
@@ -52,6 +55,20 @@ class TaskManager(RunnerGraph):
         # Ids of tasks taken off the queue and not yet marked done.
         self._queued_ids = set()
         self._trackers_by_task = {}
+        # Emitters from the RunOptions this manager last used to run.
+        self._run_opts = None
+
+    def _remember_run_options(self, opts: Optional[RunOptions]) -> RunOptions:
+        """
+        Keep *opts* so :meth:`prune_tasks` can drop tasks from its emitters.
+        """
+        opts = opts or RunOptions()
+        self._run_opts = opts
+        return opts
+
+    @override
+    def run(self, opts: Optional[RunOptions] = None) -> bool:
+        return super().run(self._remember_run_options(opts))
 
     def queue_task(self, task: Task) -> "TaskTracker":
         """
@@ -122,6 +139,11 @@ class TaskManager(RunnerGraph):
         """
         Remove finished nodes from the graph.
 
+        Each removed node's task, including a parent task removed with it,
+        is dropped from the emitters on the
+        :class:`~automation_traverse.runner.RunOptions` this manager last
+        used to run.
+
         Each removed node that came from :attr:`queue` is marked done on its
         :class:`TaskTracker` and on the queue, once that node is removed.
         That tracker is removed from :attr:`trackers`. The caller still holds
@@ -130,12 +152,14 @@ class TaskManager(RunnerGraph):
         trackers, in the order the nodes were removed. The callback runs on
         this thread, which may not be the event loop.
 
-        Marking the submissions done and removing them from :attr:`trackers`
-        finishes before any callback runs, so a callback that raises still
-        leaves every submission removed by this call marked done and
-        forgotten. The exception propagates, and callbacks later in that
-        same call are not run.
+        Marking the submissions done, removing them from :attr:`trackers`,
+        and dropping their tasks from those emitters finishes before any
+        callback runs, so a callback that raises still leaves every
+        submission removed by this call marked done, forgotten, and dropped
+        from the emitters. The exception propagates, and callbacks later in
+        that same call are not run.
         """
+        emitters = self._run_opts.emitters if self._run_opts is not None else None
         finished: List["TaskTracker"] = []
         for node in self.clean_graph():
             task_id = id(node.task)
@@ -148,6 +172,9 @@ class TaskManager(RunnerGraph):
             if task_id in self._queued_ids:
                 self._queued_ids.remove(task_id)
                 self.queue.task_done()
+
+            for emitter in emitters or []:
+                emitter.drop_task(node.task)
 
         if self.on_done is None:
             return
@@ -164,7 +191,7 @@ class TaskManager(RunnerGraph):
         :meth:`between_tasks`. A process that stays up for later
         submissions uses :meth:`start_runner`.
         """
-        opts = opts or RunOptions()
+        opts = self._remember_run_options(opts)
         opts.between_tasks = self.between_tasks
         while True:
             self.prune_tasks()
@@ -183,7 +210,7 @@ class TaskManager(RunnerGraph):
         waits until the graph has work, then runs it to completion. A batch
         that should run and then return uses :meth:`run_until_idle`.
         """
-        opts = opts or RunOptions()
+        opts = self._remember_run_options(opts)
         opts.between_tasks = self.between_tasks
         while True:
             await self.find_task()

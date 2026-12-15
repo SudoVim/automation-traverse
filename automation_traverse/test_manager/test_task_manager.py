@@ -2,6 +2,7 @@ import asyncio
 import unittest
 from unittest.mock import MagicMock
 
+from ..emitters.emitter import Emitter
 from ..manager import TaskManager, TaskTracker
 from ..runner import RunOptions
 from ..task import RUN_ERROR, RUN_FAIL, RUN_SUCCESS, Task
@@ -280,6 +281,92 @@ class TestPruneTasks(unittest.TestCase):
         self.assertTrue(failed.done.is_set())
         self.assertEqual(RUN_ERROR, failed.task.status)
         self.assertIsInstance(failed.task.error, RuntimeError)
+
+
+class _RecordingEmitter(Emitter[Task]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.present_at_end: list[bool] = []
+        self.ended: list[Task] = []
+
+    def end_task(self, instance: Task) -> None:
+        self.present_at_end.append(instance in self.tasks)
+        self.ended.append(instance)
+
+
+class TestPruneDropsEmitterTasks(unittest.TestCase):
+    def test_run_keeps_tasks_until_prune(self) -> None:
+        manager = TaskManager()
+        emitter = Emitter()
+        tracker = manager.queue_task(SimpleTask())
+
+        async def run() -> None:
+            await manager.find_task()
+            self.assertTrue(manager.run(RunOptions(emitters=[emitter])))
+
+        asyncio.run(run())
+        self.assertIn(tracker.task, emitter.tasks)
+        manager.prune_tasks()
+        self.assertNotIn(tracker.task, emitter.tasks)
+        self.assertEqual(0, len(emitter.tasks))
+
+    def test_idle_run_drops_children_and_parents(self) -> None:
+        emitter = _RecordingEmitter()
+        other = Emitter()
+        manager = TaskManager()
+
+        class Session(Task):
+            DISCOVER = False
+            ARGUMENTS = {"n": 0}
+
+            def setup(self) -> None:
+                pass
+
+        class Work(Session):
+            DISCOVER = True
+
+            def run(self) -> None:
+                self.assertIn(self, emitter.tasks)
+
+        for n in range(4):
+            manager.queue_task(Work({"n": n}))
+
+        async def run() -> None:
+            await manager.run_until_idle(RunOptions(emitters=[emitter, other]))
+
+        asyncio.run(run())
+        self.assertEqual(8, len(emitter.ended))
+        self.assertTrue(all(emitter.present_at_end))
+        self.assertEqual(4, sum(type(task) is Work for task in emitter.ended))
+        self.assertEqual(4, sum(type(task) is Session for task in emitter.ended))
+        self.assertEqual([], list(emitter.tasks))
+        self.assertEqual([], list(other.tasks))
+
+    def test_on_done_sees_tasks_already_dropped(self) -> None:
+        emitter = Emitter()
+        seen: list[bool] = []
+
+        def on_done(tracker: TaskTracker) -> None:
+            seen.append(tracker.task not in emitter.tasks)
+            if len(seen) == 1:
+                raise RuntimeError("stop")
+
+        manager = TaskManager(on_done=on_done)
+        first = manager.queue_task(SimpleTask())
+        second = manager.queue_task(SimpleTask())
+        manager.find_available_tasks()
+        self.assertTrue(manager.run(RunOptions(emitters=[emitter])))
+
+        with self.assertRaises(RuntimeError):
+            manager.prune_tasks()
+
+        self.assertEqual([True], seen)
+        self.assertNotIn(first.task, emitter.tasks)
+        self.assertNotIn(second.task, emitter.tasks)
+        self.assertTrue(first.done.is_set())
+        self.assertTrue(second.done.is_set())
+        self.assertNotIn(first.task_uuid, manager.trackers)
+        self.assertNotIn(second.task_uuid, manager.trackers)
 
 
 class TestFindTask(unittest.TestCase):
