@@ -75,3 +75,14 @@ That preview is removed after 30 days.
 A release tag publishes
 `https://docs.sudovim.net/automation-traverse/<version>/`
 (for example <https://docs.sudovim.net/automation-traverse/1.0.3/>).
+
+## Releases
+
+Published versions are on the
+[GitHub Releases](https://github.com/SudoVim/automation-traverse/releases)
+page. The release workflow creates each release with generated notes.
+
+Call out behavior changes in those notes. Generated notes are pull request
+titles, so name what callers can observe. From now on, a behavior change is
+a minor version bump rather than a patch bump. Tags already published keep
+their numbers.
