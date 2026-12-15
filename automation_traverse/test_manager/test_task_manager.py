@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 from ..emitters.emitter import Emitter
 from ..manager import TaskManager, TaskTracker
 from ..runner import RunOptions
-from ..task import RUN_SUCCESS, Task
+from ..task import RUN_ERROR, RUN_FAIL, RUN_SUCCESS, Task
 
 
 class SimpleTask(Task):
@@ -23,6 +23,7 @@ def graph_tasks(manager: TaskManager) -> list[Task]:
 class TestTaskManagerInit(unittest.TestCase):
     def test_starts_empty(self) -> None:
         manager = TaskManager()
+        self.assertIsNone(manager.on_done)
         self.assertEqual({}, manager.trackers)
         self.assertIsNone(manager.root)
         self.assertEqual({}, manager.all_nodes)
@@ -66,6 +67,169 @@ class TestBetweenTasks(unittest.TestCase):
         self.assertIn(task, graph_tasks(manager))
 
 
+class TestOnDone(unittest.TestCase):
+    def test_notifies_each_submission_once_after_it_is_done(self) -> None:
+        notified: list[TaskTracker] = []
+
+        def on_done(tracker: TaskTracker) -> None:
+            self.assertTrue(tracker.done.is_set())
+            self.assertEqual(RUN_SUCCESS, tracker.task.status)
+            self.assertNotIn(tracker.task_uuid, manager.trackers)
+            notified.append(tracker)
+
+        manager = TaskManager(on_done=on_done)
+        first = manager.queue_task(SimpleTask())
+        second = manager.queue_task(SimpleTask())
+
+        async def run() -> None:
+            await manager.run_until_idle()
+
+        asyncio.run(run())
+        self.assertEqual([first, second], notified)
+        self.assertNotIn(first.task_uuid, manager.trackers)
+        self.assertNotIn(second.task_uuid, manager.trackers)
+        manager.prune_tasks()
+        self.assertEqual([first, second], notified)
+
+    def test_notifies_a_failed_submission(self) -> None:
+        class FailTask(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                raise AssertionError("nope")
+
+        notified: list[TaskTracker] = []
+        manager = TaskManager(on_done=notified.append)
+        tracker = manager.queue_task(FailTask())
+
+        async def run() -> None:
+            await manager.run_until_idle()
+
+        asyncio.run(run())
+        self.assertEqual([tracker], notified)
+        self.assertTrue(tracker.done.is_set())
+        self.assertEqual(RUN_FAIL, tracker.task.status)
+
+    def test_parent_node_is_not_a_separate_notification(self) -> None:
+        notified: list[TaskTracker] = []
+
+        class Parent(Task):
+            DISCOVER = False
+
+            def setup(self) -> None:
+                pass
+
+        class Child(Parent):
+            DISCOVER = True
+
+            def run(self) -> None:
+                pass
+
+        manager = TaskManager(on_done=notified.append)
+        tracker = manager.queue_task(Child())
+
+        async def run() -> None:
+            await manager.run_until_idle()
+
+        asyncio.run(run())
+        self.assertEqual([tracker], notified)
+
+    def test_skips_a_finished_node_that_has_no_tracker(self) -> None:
+        notified: list[TaskTracker] = []
+        manager = TaskManager(on_done=notified.append)
+        manager.queue.put_nowait(SimpleTask())
+        manager.find_available_tasks()
+        self.assertTrue(manager.run())
+        manager.prune_tasks()
+        self.assertEqual([], notified)
+
+    def test_idle_prune_does_not_call_the_callback(self) -> None:
+        notified: list[TaskTracker] = []
+        manager = TaskManager(on_done=notified.append)
+        manager.prune_tasks()
+        self.assertEqual([], notified)
+
+    def test_raising_callback_marks_the_batch_and_stops(self) -> None:
+        notified: list[TaskTracker] = []
+
+        def on_done(tracker: TaskTracker) -> None:
+            notified.append(tracker)
+            raise RuntimeError("reply failed")
+
+        manager = TaskManager(on_done=on_done)
+        first = manager.queue_task(SimpleTask())
+        second = manager.queue_task(SimpleTask())
+        manager.find_available_tasks()
+        self.assertTrue(manager.run())
+
+        with self.assertRaises(RuntimeError) as caught:
+            manager.prune_tasks()
+
+        self.assertEqual("reply failed", str(caught.exception))
+        self.assertEqual(1, len(notified))
+        self.assertIn(notified[0], (first, second))
+        self.assertTrue(first.done.is_set())
+        self.assertTrue(second.done.is_set())
+        self.assertNotIn(first.task_uuid, manager.trackers)
+        self.assertNotIn(second.task_uuid, manager.trackers)
+        self.assertEqual(RUN_SUCCESS, first.task.status)
+        self.assertEqual(RUN_SUCCESS, second.task.status)
+
+        async def join() -> None:
+            await asyncio.wait_for(manager.queue.join(), timeout=1)
+
+        asyncio.run(join())
+
+    def test_raising_callback_propagates_from_run_until_idle(self) -> None:
+        def on_done(_tracker: TaskTracker) -> None:
+            raise RuntimeError("nope")
+
+        manager = TaskManager(on_done=on_done)
+        tracker = manager.queue_task(SimpleTask())
+
+        async def run() -> None:
+            with self.assertRaises(RuntimeError) as caught:
+                await manager.run_until_idle()
+            self.assertEqual("nope", str(caught.exception))
+
+        asyncio.run(run())
+        self.assertTrue(tracker.done.is_set())
+        self.assertEqual(RUN_SUCCESS, tracker.task.status)
+
+    def test_callback_can_queue_follow_up_work(self) -> None:
+        manager = TaskManager()
+        follow: list[TaskTracker] = []
+
+        class First(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                pass
+
+        class Second(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                pass
+
+        def on_done(tracker: TaskTracker) -> None:
+            if isinstance(tracker.task, First):
+                follow.append(manager.queue_task(Second()))
+
+        manager.on_done = on_done
+        first = manager.queue_task(First())
+
+        async def run() -> None:
+            await manager.run_until_idle()
+
+        asyncio.run(run())
+        self.assertEqual(1, len(follow))
+        self.assertTrue(first.done.is_set())
+        self.assertTrue(follow[0].done.is_set())
+        self.assertEqual(RUN_SUCCESS, follow[0].task.status)
+        self.assertIsNone(manager.root)
+
+
 class TestPruneTasks(unittest.TestCase):
     def test_prune_without_finished_work_is_noop(self) -> None:
         manager = TaskManager()
@@ -87,6 +251,36 @@ class TestPruneTasks(unittest.TestCase):
 
         asyncio.run(run())
         self.assertIsNone(manager.root)
+
+    def test_forgets_finished_trackers(self) -> None:
+        manager = TaskManager()
+        finished = [manager.queue_task(SimpleTask()) for _ in range(3)]
+
+        class Boom(Task):
+            DISCOVER = True
+
+            def run(self) -> None:
+                raise RuntimeError("boom")
+
+        failed = manager.queue_task(Boom())
+        submitted = finished + [failed]
+        expected = {tracker.task_uuid: tracker for tracker in submitted}
+
+        async def run() -> None:
+            manager.prune_tasks()
+            self.assertEqual(expected, manager.trackers)
+            await manager.find_task()
+            self.assertEqual(expected, manager.trackers)
+            await manager.run_until_idle()
+
+        asyncio.run(run())
+        self.assertEqual({}, manager.trackers)
+        for tracker in finished:
+            self.assertTrue(tracker.done.is_set())
+            self.assertEqual(RUN_SUCCESS, tracker.task.status)
+        self.assertTrue(failed.done.is_set())
+        self.assertEqual(RUN_ERROR, failed.task.status)
+        self.assertIsInstance(failed.task.error, RuntimeError)
 
 
 class _RecordingEmitter(Emitter[Task]):
@@ -147,6 +341,32 @@ class TestPruneDropsEmitterTasks(unittest.TestCase):
         self.assertEqual(4, sum(type(task) is Session for task in emitter.ended))
         self.assertEqual([], list(emitter.tasks))
         self.assertEqual([], list(other.tasks))
+
+    def test_on_done_sees_tasks_already_dropped(self) -> None:
+        emitter = Emitter()
+        seen: list[bool] = []
+
+        def on_done(tracker: TaskTracker) -> None:
+            seen.append(tracker.task not in emitter.tasks)
+            if len(seen) == 1:
+                raise RuntimeError("stop")
+
+        manager = TaskManager(on_done=on_done)
+        first = manager.queue_task(SimpleTask())
+        second = manager.queue_task(SimpleTask())
+        manager.find_available_tasks()
+        self.assertTrue(manager.run(RunOptions(emitters=[emitter])))
+
+        with self.assertRaises(RuntimeError):
+            manager.prune_tasks()
+
+        self.assertEqual([True], seen)
+        self.assertNotIn(first.task, emitter.tasks)
+        self.assertNotIn(second.task, emitter.tasks)
+        self.assertTrue(first.done.is_set())
+        self.assertTrue(second.done.is_set())
+        self.assertNotIn(first.task_uuid, manager.trackers)
+        self.assertNotIn(second.task_uuid, manager.trackers)
 
 
 class TestFindTask(unittest.TestCase):
@@ -295,8 +515,11 @@ class TestRunUntilIdle(unittest.TestCase):
         self.assertIs(browser.context, browser.opened_on)
         self.assertIs(milk.task.browser, browser)
         self.assertIs(eggs.task.browser, browser)
-        self.assertIs(milk.task.context, browser.opened_on)
-        self.assertIs(eggs.task.context, browser.opened_on)
+        self.assertIs(milk.task.context.shared_context, browser.opened_on)
+        self.assertIs(eggs.task.context.shared_context, browser.opened_on)
+        self.assertIs(milk.task.context.emitters, browser.opened_on.emitters)
+        self.assertIsNot(milk.task.context.config, browser.opened_on.config)
+        self.assertIsNot(milk.task.context.config, eggs.task.context.config)
         self.assertEqual(RUN_SUCCESS, milk.task.status)
         self.assertEqual(RUN_SUCCESS, eggs.task.status)
 
@@ -348,8 +571,11 @@ class TestRunUntilIdle(unittest.TestCase):
         self.assertIsNot(first.task.browser, second.task.browser)
         self.assertIs(first.task.browser.context, first.task.browser.opened_on)
         self.assertIs(second.task.browser.context, second.task.browser.opened_on)
-        self.assertIs(first.task.context, first.task.browser.opened_on)
-        self.assertIs(second.task.context, second.task.browser.opened_on)
+        self.assertIs(first.task.context.shared_context, first.task.browser.opened_on)
+        self.assertIs(second.task.context.shared_context, second.task.browser.opened_on)
+        self.assertIsNot(
+            first.task.context.shared_context, second.task.context.shared_context
+        )
         self.assertIsNot(first.task.context, second.task.context)
 
 

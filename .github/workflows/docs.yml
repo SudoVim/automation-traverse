@@ -184,7 +184,7 @@ jobs:
           marker="<!-- automation-traverse-docs-preview -->"
           preview="https://docs.sudovim.net/automation-traverse/pr/${PR_NUMBER}/"
           latest="https://docs.sudovim.net/automation-traverse/latest/"
-          body=$(printf '%s\nDocumentation preview: %s\n\nThis preview is removed after 30 days. Merging publishes %s. A release tag publishes https://docs.sudovim.net/automation-traverse/<version>/.\n' \
+          body=$(printf '%s\nDocumentation preview: %s\n\nThis preview is removed after 30 days. Merging publishes %s. A release tag publishes `https://docs.sudovim.net/automation-traverse/<version>/`.\n' \
             "$marker" "$preview" "$latest")
           existing=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
             --jq ".[] | select(.body | contains(\"${marker}\")) | .id" | head -n 1)

@@ -9,9 +9,10 @@ Guidance for coding agents working in this repository.
   direct base class a **parent** (`Task.PARENTS` via `TaskMeta`). Parents run
   before children.
 - **PRESENTED_ATTRS**: attribute names produced in parent `setup` and copied to
-  children through `RunnerNode.run_attrs` / `Task.patch_attrs`. A child uses
-  that parent's context, so a presented entity stays on the context that
-  created it.
+  children through `RunnerNode.run_attrs` / `Task.patch_attrs`. A child logs
+  through that parent's context and keeps its own config. A presented entity
+  stays on the context that created it, so config read through that entity
+  is the parent's.
 - **Node identity**: `RunnerNode.generate_key` sorts argument names. The same
   class and argument values share one parent whatever order the keys were
   written in.
@@ -72,6 +73,15 @@ Uses `Context`, `Config`, `Subcontext`, `Entity`, and `patch_dict` from
 - **`walk_object`**: uses `obj.__getattribute__`; pass module instances, not
   class objects.
 
+## CI/CD
+
+[automation-entities](https://github.com/SudoVim/automation-entities) is a
+sibling repository with matching CI/CD (`.github/workflows/python.yml`,
+`docs.yml`, and `publish.yml`). Notes for this repo are in
+[`docs/ci-cd.md`](docs/ci-cd.md). When you change CI/CD here, check whether
+automation-entities needs the same change and flag that to Michael. Keep
+[`docs/ci-cd.md`](docs/ci-cd.md) aligned with the sibling's `docs/ci-cd.md`.
+
 ## Commands
 
 ```bash
@@ -84,7 +94,7 @@ make pyright
 
 ## Docs hosting
 
-`.github/workflows/docs.yml` builds the Sphinx HTML and syncs it to the `PackageDocs` stack in `SudoVim/infra`, served at `https://docs.sudovim.net`.
+See [`docs/ci-cd.md`](docs/ci-cd.md). `.github/workflows/docs.yml` builds the Sphinx HTML and syncs it to the `PackageDocs` stack in `SudoVim/infra`, served at `https://docs.sudovim.net`.
 
 - `master` publishes `https://docs.sudovim.net/automation-traverse/latest/`.
 - A tag `v<major>.<minor>.<patch>` publishes `https://docs.sudovim.net/automation-traverse/<version>/` and leaves older versions in place.

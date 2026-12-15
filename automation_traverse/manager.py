@@ -1,6 +1,6 @@
 import uuid
 from asyncio import Event, Queue, QueueEmpty
-from typing import Any, Dict, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from typing_extensions import override
 
@@ -13,6 +13,11 @@ class TaskManager(RunnerGraph):
     :class:`RunnerGraph` that runs tasks as they are queued and can admit
     further tasks between nodes of an in-progress run.
 
+    Pass ``on_done`` as a keyword to be called with each
+    :class:`TaskTracker` that :meth:`prune_tasks` marks done. The callback
+    runs on the thread that is pruning, which may not be the event loop.
+
+    .. autoattribute:: on_done
     .. autoattribute:: trackers
     .. autoattribute:: queue
 
@@ -25,7 +30,11 @@ class TaskManager(RunnerGraph):
     .. automethod:: start_runner
     """
 
-    #: mapping of tracker UUID to its tracking object
+    #: called with each tracker :meth:`prune_tasks` marks done. Runs on the
+    #: pruning thread, which may not be the event loop.
+    on_done: Optional[Callable[["TaskTracker"], None]]
+
+    #: only queued or running submissions, keyed by tracker UUID
     trackers: Dict[uuid.UUID, "TaskTracker"]
 
     #: tasks waiting to be admitted to the graph
@@ -35,9 +44,12 @@ class TaskManager(RunnerGraph):
     _trackers_by_task: Dict[int, "TaskTracker"]
     _run_opts: Optional[RunOptions]
 
-    def __init__(self) -> None:
+    def __init__(
+        self, *, on_done: Optional[Callable[["TaskTracker"], None]] = None
+    ) -> None:
         super().__init__([])
 
+        self.on_done = on_done
         self.trackers = {}
         self.queue = Queue[Task]()
         # Ids of tasks taken off the queue and not yet marked done.
@@ -134,13 +146,28 @@ class TaskManager(RunnerGraph):
 
         Each removed node that came from :attr:`queue` is marked done on its
         :class:`TaskTracker` and on the queue, once that node is removed.
+        That tracker is removed from :attr:`trackers`. The caller still holds
+        the object :meth:`queue_task` returned, including the task and its
+        status. :attr:`on_done` is then called once with each of those
+        trackers, in the order the nodes were removed. The callback runs on
+        this thread, which may not be the event loop.
+
+        Marking the submissions done, removing them from :attr:`trackers`,
+        and dropping their tasks from those emitters finishes before any
+        callback runs, so a callback that raises still leaves every
+        submission removed by this call marked done, forgotten, and dropped
+        from the emitters. The exception propagates, and callbacks later in
+        that same call are not run.
         """
         emitters = self._run_opts.emitters if self._run_opts is not None else None
+        finished: List["TaskTracker"] = []
         for node in self.clean_graph():
             task_id = id(node.task)
             tracker = self._trackers_by_task.pop(task_id, None)
             if tracker is not None:
                 tracker.done.set()
+                _ = self.trackers.pop(tracker.task_uuid, None)
+                finished.append(tracker)
 
             if task_id in self._queued_ids:
                 self._queued_ids.remove(task_id)
@@ -148,6 +175,12 @@ class TaskManager(RunnerGraph):
 
             for emitter in emitters or []:
                 emitter.drop_task(node.task)
+
+        if self.on_done is None:
+            return
+
+        for tracker in finished:
+            self.on_done(tracker)
 
     async def run_until_idle(self, opts: Optional[RunOptions] = None) -> None:
         """
