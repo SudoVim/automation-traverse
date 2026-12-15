@@ -34,6 +34,7 @@ Guidance for coding agents working in this repository.
 | `automation_traverse/emitters/` | Emitter, SimpleLogEmitter, TerminalEmitter |
 | `automation_traverse/test_*/` | Co-located unittest + pytest suites |
 | `docs/conf.py`, `index.rst`, `*.rst` | Sphinx (build from repo root) |
+| `docs/release-process.md` | Operator sequence for cutting a release |
 
 ## How to add a task
 
@@ -81,7 +82,9 @@ Uses `Context`, `Config`, `Subcontext`, `Entity`, and `patch_dict` from
 [automation-entities](https://github.com/SudoVim/automation-entities) is a
 sibling repository with matching CI/CD (`.github/workflows/python.yml`,
 `docs.yml`, and `publish.yml`). Notes for this repo are in
-[`docs/ci-cd.md`](docs/ci-cd.md). When you change CI/CD here, check whether
+[`docs/ci-cd.md`](docs/ci-cd.md). The steps for cutting a release
+(test plan, run, merge, dispatch, verify) are in
+[`docs/release-process.md`](docs/release-process.md). When you change CI/CD here, check whether
 automation-entities needs the same change and flag that to Michael. Keep
 [`docs/ci-cd.md`](docs/ci-cd.md) aligned with the sibling's `docs/ci-cd.md`.
 

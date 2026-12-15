@@ -40,6 +40,8 @@ Directory URLs on the site need the trailing slash (`.../latest/` is 200;
 
 ## Release and PyPI
 
+The operator sequence (test plan, run, merge, dispatch, verify) is in [release-process.md](release-process.md). automation-entities records its sequence in [pull request #92](https://github.com/SudoVim/automation-entities/pull/92).
+
 `publish.yml` is manual. The job:
 
 1. Installs only the `release` dependency group (`bump2version`) with
