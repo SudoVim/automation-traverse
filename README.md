@@ -28,6 +28,11 @@ class Hello(Task):
 RunnerGraph([Hello()]).run(RunOptions(emitters=[TerminalEmitter()]))
 ```
 
+`walk_tasks` yields classes with `DISCOVER = True`. Set `ON_DEMAND = True`
+and leave `DISCOVER` false for a task a caller selects by name. Pass
+`include_on_demand=True` to yield those classes. Base classes with both
+flags false stay hidden unless `discover_all=True`.
+
 ## Queued tasks
 
 `TaskManager.queue_task` admits work and returns a `TaskTracker`.

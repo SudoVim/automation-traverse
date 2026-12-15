@@ -38,7 +38,9 @@ Guidance for coding agents working in this repository.
 ## How to add a task
 
 1. Subclass `Task`.
-2. Set `DISCOVER = True` if it should appear in `walk_tasks`.
+2. Set `DISCOVER = True` if it should appear in a default `walk_tasks`
+   suite walk. Set `ON_DEMAND = True` and leave `DISCOVER` false for a task
+   a caller selects by name (`include_on_demand=True`).
 3. Declare `ARGUMENTS`, `CONFIG_DEFAULTS`, `PRESENTED_ATTRS` as needed.
 4. Implement `setup` and/or `run`. Register cleanups with `add_teardown`.
 5. Mark debug collectors with `@gather_debug` (run after failed setup/run).
@@ -68,8 +70,9 @@ Uses `Context`, `Config`, `Subcontext`, `Entity`, and `patch_dict` from
 - **Base `Task` nodes are skipped** in `RunnerNode.execute_run` /
   `execute_teardown` (`task.__class__ != Task`) to reduce log noise. Graph
   `root` is usually that base ancestor, not the leaf you added.
-- **Discovery**: `walk_tasks` yields only subclasses with `DISCOVER=True`
-  unless `discover_all=True`.
+- **Discovery**: `walk_tasks` yields subclasses with `DISCOVER=True`.
+  `include_on_demand=True` also yields `ON_DEMAND=True`. Classes with both
+  flags false stay hidden unless `discover_all=True`.
 - **`walk_object`**: uses `obj.__getattribute__`; pass module instances, not
   class objects.
 

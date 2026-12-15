@@ -60,6 +60,9 @@ class TestWalkTasks(unittest.TestCase):
 
                     class Visible(Task):
                         DISCOVER = True
+
+                    class OnDemand(Task):
+                        ON_DEMAND = True
                     """))
         return pkg
 
@@ -70,6 +73,7 @@ class TestWalkTasks(unittest.TestCase):
             names = {name for _, name, _ in found}
             self.assertIn("Visible", names)
             self.assertNotIn("Hidden", names)
+            self.assertNotIn("OnDemand", names)
             self.assertNotIn("Task", names)
 
     def test_discover_all_includes_undiscoverable(self) -> None:
@@ -79,6 +83,17 @@ class TestWalkTasks(unittest.TestCase):
             names = {name for _, name, _ in found}
             self.assertIn("Visible", names)
             self.assertIn("Hidden", names)
+            self.assertIn("OnDemand", names)
+
+    def test_include_on_demand_skips_hidden_bases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = self._write_tasks_pkg(tmp)
+            found = list(walk_tasks(pkg, include_on_demand=True))
+            names = {name for _, name, _ in found}
+            self.assertIn("Visible", names)
+            self.assertIn("OnDemand", names)
+            self.assertNotIn("Hidden", names)
+            self.assertNotIn("Task", names)
 
     @patch("automation_traverse.discover.walk_modules")
     @patch("automation_traverse.discover.walk_object")
