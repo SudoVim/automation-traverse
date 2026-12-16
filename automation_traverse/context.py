@@ -1,9 +1,13 @@
-from typing import IO, Any, Dict, Generic, List, Optional, Type
+from typing import IO, Any, Dict, Generic, List, Optional, Type, Union
 
+import automation_entities.context as entities_context
 from automation_entities.context import Config, Context, Subcontext
 from typing_extensions import override
 
 from .emitters import Emitter, LogLevel, T
+
+# Emitter levels, plus the level values Context.subcontext and Context.log accept.
+_Level = Union[entities_context.LogLevel, LogLevel, str]
 
 
 class TraverseContext(Context, Generic[T]):
@@ -39,14 +43,21 @@ class TraverseContext(Context, Generic[T]):
 
     @override
     def subcontext(
-        self, message: str, log_level: LogLevel = LogLevel.INFO
+        self,
+        message: str,
+        log_level: Optional[_Level] = None,
+        *,
+        level: Optional[_Level] = None,
     ) -> "TraverseSubcontext[T]":
         """
         subcontext implementation that creates a :class:`TraverseSubcontext`
         subcontext rather than the original.
+
+        *log_level* and *level* are forwarded to the emitters. *level* wins
+        when both are set. The default is info.
         """
         for emitter in self.emitters:
-            emitter.log_message(log_level, message)
+            emitter.log_message(_emitter_level(level, log_level), message)
 
         return TraverseSubcontext(self, self)
 
@@ -58,13 +69,24 @@ class TraverseContext(Context, Generic[T]):
             emitter.pop_subcontext(context_level)
 
     @override
-    def log(self, message: str) -> None:
+    def log(
+        self,
+        message: str,
+        level: Optional[_Level] = None,
+    ) -> None:
         """
-        Log the given *message* as info.
-        """
-        self.log_info(message)
+        Log the given *message*.
 
-    def log_file(
+        *level* defaults to info and is forwarded to the emitters.
+        """
+        if level is None:
+            self.log_info(message)
+            return
+
+        self.log_message(_emitter_level(level), message)
+
+    @override
+    def log_file(  # pyright: ignore[reportIncompatibleMethodOverride]
         self, description: str, extension: str, mode: str = "w"
     ) -> "TraverseFile":
         """
@@ -168,12 +190,16 @@ class SharedLogContext(TraverseContext[T]):
 
     @override
     def subcontext(
-        self, message: str, log_level: LogLevel = LogLevel.INFO
+        self,
+        message: str,
+        log_level: Optional[_Level] = None,
+        *,
+        level: Optional[_Level] = None,
     ) -> "TraverseSubcontext[T]":
         """
         Open a subcontext on :attr:`shared_context`.
         """
-        return self.shared_context.subcontext(message, log_level)
+        return self.shared_context.subcontext(message, log_level, level=level)
 
     @override
     def pop_subcontext(self, context_level: int) -> None:
@@ -247,3 +273,21 @@ class TraverseFile:
         """
         for fobj in self.fobjs:
             fobj.close()
+
+
+def _emitter_level(
+    level: Optional[_Level], fallback: Optional[_Level] = None
+) -> LogLevel:
+    """Map a context log level onto an emitter level.
+
+    *level* wins over *fallback*. A missing level is info.
+    """
+    chosen = fallback if level is None else level
+    if chosen is None:
+        return LogLevel.INFO
+    if isinstance(chosen, LogLevel):
+        return chosen
+    if isinstance(chosen, str):
+        return LogLevel(chosen)
+
+    return LogLevel(chosen.value)
