@@ -1,6 +1,8 @@
 from typing import Any
 from unittest.mock import MagicMock, call, create_autospec
 
+from automation_entities.context import LogLevel as ContextLogLevel
+
 from ...emitters import Emitter, LogLevel
 from .common import ContextTestCase
 
@@ -34,6 +36,14 @@ class TestLogFanout(ContextTestCase):
             self.emitter_a.reset_mock()
             getattr(self.context, method_name)(message)
             self.emitter_a.log_message.assert_called_once_with(level, message)
+
+    def test_log_forwards_level(self) -> None:
+        self.context.log("via-level", level=ContextLogLevel.ERROR)
+        self.emitter_a.log_message.assert_called_once_with(LogLevel.ERROR, "via-level")
+
+        self.emitter_a.reset_mock()
+        self.context.log("via-name", level="debug")
+        self.emitter_a.log_message.assert_called_once_with(LogLevel.DEBUG, "via-name")
 
     def test_log_response(self) -> None:
         task: Any = object()

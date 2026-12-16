@@ -29,3 +29,11 @@ class TestSubcontext(ContextTestCase):
         emitter.log_message.assert_called_once_with(LogLevel.ERROR, "message")
 
         self.assertEqual(self.context, cmp_subcontext.context)
+
+    def test_level_keyword(self) -> None:
+        emitter = create_autospec(Emitter)
+        self.context.emitters = [emitter]
+
+        self.context.subcontext("message", log_level=LogLevel.INFO, level="error")
+
+        emitter.log_message.assert_called_once_with(LogLevel.ERROR, "message")
