@@ -1,14 +1,18 @@
 import asyncio
+import builtins
 import copy
+import logging
 import queue as _queue
 import threading
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from typing_extensions import override
 
 from automation_traverse.runner import RunnerGraph, RunOptions
 from automation_traverse.task import Task
+
+logger = logging.getLogger(__name__)
 
 
 def _running_loop() -> Optional[asyncio.AbstractEventLoop]:
@@ -32,6 +36,39 @@ def _call_on_loop(
         # The loop is already closed. Still run the callback so an
         # asyncio.Event flag updates for is_set() observers.
         callback()
+
+
+def _raise_on_done_errors(errors: List[BaseException]) -> None:
+    """
+    Raise *errors* after every callback in a prune has run.
+
+    One exception is re-raised on its own. Several become an
+    ``ExceptionGroup`` when that type exists, which it does on Python
+    3.11 and newer. Otherwise the first is re-raised and the rest are
+    logged.
+    """
+    if not errors:
+        return
+
+    if len(errors) == 1:
+        raise errors[0]
+
+    # 3.11+ can raise these together. 3.10 has no ExceptionGroup, so the
+    # first is raised and the rest are only logged.
+    group: Any = getattr(builtins, "ExceptionGroup", None)
+    if group is not None:
+        raise group("on_done callbacks failed", errors)
+
+    for extra in errors[1:]:
+        logger.error("on_done callback failed", exc_info=extra)
+
+    raise errors[0]
+
+
+# Returns the ``(task, meta)`` pairs ready to queue right now.
+# Must not block: it runs on the event loop while start_runner is idle
+# and on the worker thread from between_tasks.
+TaskSource = Callable[[], Iterable[Tuple[Task, Any]]]
 
 
 class _TaskQueue(_queue.Queue[Task]):  # pyright: ignore[reportIndexIssue]
@@ -68,7 +105,17 @@ class TaskManager(RunnerGraph):
     runs on the thread that is pruning. During those runner methods that
     thread is the worker, not the event loop.
 
+    Pass ``source`` as any callable that returns ``(task, meta)`` pairs.
+    It must not block. Each call returns only the pairs that are ready
+    now, and each pair is queued with :meth:`queue_task`. An exception
+    from the source is logged and that poll is treated as empty. Pairs
+    already queued before the exception stay queued.
+    ``idle_poll`` is how many seconds :meth:`start_runner` waits between
+    those calls while the graph is empty. It must be greater than zero.
+
     .. autoattribute:: on_done
+    .. autoattribute:: source
+    .. autoattribute:: idle_poll
     .. autoattribute:: trackers
     .. autoattribute:: queue
 
@@ -85,6 +132,13 @@ class TaskManager(RunnerGraph):
     #: runner that thread is the worker, not the event loop.
     on_done: Optional[Callable[["TaskTracker"], None]]
 
+    #: non-blocking producer of ``(task, meta)`` pairs ready to queue now
+    source: Optional[TaskSource]
+
+    #: seconds :meth:`start_runner` waits between :attr:`source` calls
+    #: while the graph is empty. Must be greater than zero.
+    idle_poll: float
+
     #: only queued or running submissions, keyed by tracker UUID
     trackers: Dict[uuid.UUID, "TaskTracker"]
 
@@ -100,11 +154,21 @@ class TaskManager(RunnerGraph):
     _run_opts: Optional[RunOptions]
 
     def __init__(
-        self, *, on_done: Optional[Callable[["TaskTracker"], None]] = None
+        self,
+        *,
+        on_done: Optional[Callable[["TaskTracker"], None]] = None,
+        source: Optional[TaskSource] = None,
+        idle_poll: float = 1.0,
     ) -> None:
+        # Zero would busy-loop start_runner's idle wait and starve the loop.
+        if idle_poll <= 0:
+            raise ValueError("idle_poll must be greater than 0")
+
         super().__init__([])
 
         self.on_done = on_done
+        self.source = source
+        self.idle_poll = idle_poll
         self.trackers = {}
         self._queued_ids = set()
         self._trackers_by_task = {}
@@ -145,17 +209,21 @@ class TaskManager(RunnerGraph):
     def run(self, opts: Optional[RunOptions] = None) -> bool:
         return super().run(self._remember_run_options(opts))
 
-    def queue_task(self, task: Task) -> "TaskTracker":
+    def queue_task(self, task: Task, meta: Any = None) -> "TaskTracker":
         """
         Queue *task* to be run and return the tracker for it.
+
+        *meta* is stored on the tracker and is still there when
+        :attr:`on_done` runs. The manager does not interpret it.
 
         The task is admitted on the next :meth:`find_task` or
         :meth:`between_tasks`. Call this before :meth:`start_runner`, or from
         a task that is already running, to add work to the current run.
         Safe to call from the event loop while the graph runs on a worker.
+        :attr:`source` queues each pair it returns through this method.
         """
         task_uuid = uuid.uuid4()
-        tracker = TaskTracker(task_uuid, task)
+        tracker = TaskTracker(task_uuid, task, meta)
         with self._lock:
             if self._loop is None:
                 self._loop = _running_loop()
@@ -165,6 +233,39 @@ class TaskManager(RunnerGraph):
 
         self.queue.put_nowait(task)
         return tracker
+
+    def _queue_from_source(self) -> None:
+        """
+        Queue every pair :attr:`source` returns right now.
+
+        The callable must not block. Nothing is queued when no source
+        was set, or when the source returns an empty iterable. An
+        exception from the source is logged and ends this poll. Pairs
+        already queued before that exception stay on :attr:`queue`.
+        The runner calls the source again on the next poll.
+        """
+        source = self.source
+        if source is None:
+            return
+
+        try:
+            ready = iter(source())
+        except Exception:
+            # Logged, not raised, so the runner can poll again.
+            logger.exception("task source failed")
+            return
+
+        while True:
+            try:
+                task, meta = next(ready)
+            except StopIteration:
+                return
+            except Exception:
+                # End this poll only. Pairs already passed to queue_task stay.
+                logger.exception("task source failed")
+                return
+
+            _ = self.queue_task(task, meta)
 
     def _admit(self, task: Task) -> None:
         """
@@ -183,7 +284,10 @@ class TaskManager(RunnerGraph):
         Return the next queued task, waiting if the queue is empty.
 
         The queue is checked again after clearing the wake-up, so a put that
-        lands between the empty read and the wait is not lost.
+        lands between the empty read and the wait is not lost. With a
+        :attr:`source`, the wait is at most :attr:`idle_poll` seconds, and
+        the source is called again after each timeout. :meth:`queue_task`
+        still wakes the wait early. The source must not block.
         """
         while True:
             try:
@@ -194,18 +298,34 @@ class TaskManager(RunnerGraph):
             try:
                 return self.queue.get_nowait()
             except _queue.Empty:
+                pass
+
+            if self.source is None:
                 _ = await self._work.wait()
+                continue
+
+            try:
+                # start_runner waits here. The timeout is what polls the
+                # source. queue_task still wakes this early. run_until_idle
+                # never reaches this wait; it returns when the graph is empty.
+                _ = await asyncio.wait_for(self._work.wait(), self.idle_poll)
+            except asyncio.TimeoutError:
+                self._queue_from_source()
 
     async def find_task(self) -> None:
         """
         Prune finished work and return once the graph has something to run.
 
-        Tasks already on :attr:`queue` are admitted immediately. When the graph
-        is empty, wait until a task is queued, admit it, then drain any other
-        tasks that arrived while waiting.
+        Tasks already on :attr:`queue` are admitted immediately. Pairs
+        waiting on :attr:`source` are queued first, in the same way as
+        :meth:`between_tasks`. When the graph is still empty, wait until a
+        task is queued, admit it, then drain any other tasks that arrived
+        while waiting. That wait calls :attr:`source` every
+        :attr:`idle_poll` seconds.
         """
         self._bind_runner_loop()
         self.prune_tasks()
+        self._queue_from_source()
         self.find_available_tasks()
         if self.root is not None:
             return
@@ -216,14 +336,20 @@ class TaskManager(RunnerGraph):
 
     def between_tasks(self) -> None:
         """
-        Prune finished nodes, then admit every task already on :attr:`queue`.
+        Prune finished nodes, queue ready source pairs, then admit the queue.
+
+        :attr:`source` is called before the queue is drained, so pairs it
+        returns are admitted in this same step. The callable must not
+        block. It is skipped when no source was set.
 
         :meth:`run_until_idle` and :meth:`start_runner` call this after the
         caller's ``between_tasks`` hook on
         :class:`~automation_traverse.runner.RunOptions`. The caller's hook
-        is skipped when it was not set.
+        is skipped when it was not set. :meth:`run_until_idle` does not
+        call :attr:`source` while the graph is idle; it returns instead.
         """
         self.prune_tasks()
+        self._queue_from_source()
         self.find_available_tasks()
 
     def find_available_tasks(self) -> None:
@@ -239,6 +365,102 @@ class TaskManager(RunnerGraph):
 
             self._admit(task)
 
+    def _task_chain(self, task: Task) -> List[Task]:
+        """
+        *task* and each instance it was cloned from, newest first.
+
+        :meth:`~automation_traverse.runner.RunnerNode.reset` clones a task
+        for a rerun. The queued instance is the end of the chain.
+        """
+        chain: List[Task] = []
+        seen: Set[int] = set()
+        current: Optional[Task] = task
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            chain.append(current)
+            current = current._cloned_from  # pyright: ignore[reportPrivateUsage]
+
+        return chain
+
+    def _detach_submission(
+        self, task: Task
+    ) -> Tuple[Optional["TaskTracker"], bool, List[Task]]:
+        """
+        Forget the submission for *task* and point its tracker at *task*.
+
+        *task* is the instance on the node being removed, which is the one
+        that finished. Earlier clones stay on the returned chain so callers
+        can drop them from emitters too.
+        """
+        chain = self._task_chain(task)
+        with self._lock:
+            tracker: Optional[TaskTracker] = None
+            was_queued = False
+            # Keyed by the queued instance. After reset, that id is on an
+            # ancestor in _cloned_from, not on the instance that finished.
+            for earlier in chain:
+                task_id = id(earlier)
+                if tracker is None:
+                    tracker = self._trackers_by_task.get(task_id)
+
+                _ = self._trackers_by_task.pop(task_id, None)
+                if task_id in self._queued_ids:
+                    was_queued = True
+                    self._queued_ids.remove(task_id)
+
+            if tracker is not None:
+                _ = self.trackers.pop(tracker.task_uuid, None)
+                # Callers and on_done should see the instance that finished.
+                tracker.task = task
+
+        return tracker, was_queued, chain
+
+    def _forget_tracker(self, tracker: "TaskTracker") -> None:
+        """
+        Drop *tracker* from the maps if this submission is still recorded.
+
+        A callback that queues the same task object again installs a new
+        tracker. That submission is left in place.
+        """
+        with self._lock:
+            removed = self.trackers.pop(tracker.task_uuid, None)
+            if removed is None:
+                # Already dropped before the callback. A re-queue of this
+                # task stored a new tracker; leave that one in the maps.
+                return
+
+            if self._trackers_by_task.get(id(tracker.task)) is tracker:
+                # Pop only our submission. A different tracker means the
+                # callback re-queued this same task object.
+                _ = self._trackers_by_task.pop(id(tracker.task), None)
+
+    def _notify_finished(self, finished: List["TaskTracker"]) -> None:
+        """
+        Call :attr:`on_done` for each tracker already removed from the maps.
+
+        Each call forgets that tracker again in a ``finally``. A callback
+        that queues the same task object again keeps that new submission.
+        Every callback in this batch runs. Exceptions are collected and
+        raised after the batch: one exception is re-raised, and several
+        become an :class:`ExceptionGroup` on Python 3.11 and newer. On
+        older versions the first is re-raised and the rest are logged.
+        """
+        if self.on_done is None:
+            return
+
+        errors: List[BaseException] = []
+        for tracker in finished:
+            try:
+                self.on_done(tracker)
+            except Exception as exc:
+                # Record it and continue. A later callback in this prune
+                # still has to run; the errors are raised after the loop.
+                errors.append(exc)
+            finally:
+                self._forget_tracker(tracker)
+
+        _raise_on_done_errors(errors)
+
     def prune_tasks(self) -> None:
         """
         Remove finished nodes from the graph.
@@ -246,14 +468,18 @@ class TaskManager(RunnerGraph):
         Each removed node's task, including a parent task removed with it,
         is dropped from the emitters on the
         :class:`~automation_traverse.runner.RunOptions` this manager last
-        used to run.
+        used to run. When :meth:`RunnerNode.reset
+        <automation_traverse.runner.RunnerNode.reset>` has replaced the
+        task, the earlier instances are dropped too.
 
         Each removed node that came from :attr:`queue` is marked done on its
         :class:`TaskTracker` and on the queue, once that node is removed.
         That tracker is removed from :attr:`trackers`. The caller still holds
-        the object :meth:`queue_task` returned, including the task and its
-        status. ``done`` is set on the loop that owns the tracker's waiters,
-        which may be a different thread from the one running the graph.
+        the object :meth:`queue_task` returned. If the node was reset,
+        :attr:`TaskTracker.task` is the instance that finished, and
+        :attr:`TaskTracker.response` is that instance's list. ``done`` is
+        set on the loop that owns the tracker's waiters, which may be a
+        different thread from the one running the graph.
         :attr:`on_done` is then called once with each of those trackers, in
         the order the nodes were removed. The callback runs on this thread.
         During :meth:`run_until_idle` and :meth:`start_runner` that thread
@@ -261,23 +487,22 @@ class TaskManager(RunnerGraph):
 
         Marking the submissions done, removing them from :attr:`trackers`,
         and dropping their tasks from those emitters finishes before any
-        callback runs, so a callback that raises still leaves every
-        submission removed by this call marked done, forgotten, and dropped
-        from the emitters. The exception propagates, and callbacks later in
-        that same call are not run.
+        callback runs. Each callback also forgets its tracker in a
+        ``finally``. A callback that raises still leaves every submission
+        removed by this call marked done, forgotten, and dropped from the
+        emitters. The remaining callbacks in that call still run. One
+        exception is re-raised after the batch. Several are raised
+        together as an :class:`ExceptionGroup` on Python 3.11 and newer.
+        On older versions the first is re-raised and the rest are logged.
+        A callback that queues the same task again keeps that new
+        submission.
         """
         emitters = self._run_opts.emitters if self._run_opts is not None else None
         finished: List["TaskTracker"] = []
         for node in self.clean_graph():
-            task_id = id(node.task)
-            with self._lock:
-                tracker = self._trackers_by_task.pop(task_id, None)
-                was_queued = task_id in self._queued_ids
-                if was_queued:
-                    self._queued_ids.remove(task_id)
-                if tracker is not None:
-                    _ = self.trackers.pop(tracker.task_uuid, None)
-
+            # Drop the tracker before on_done. A raise then cannot skip
+            # cleanup, and every submission in this batch is already gone.
+            tracker, was_queued, chain = self._detach_submission(node.task)
             if tracker is not None:
                 tracker._set_done()  # pyright: ignore[reportPrivateUsage]
                 finished.append(tracker)
@@ -285,14 +510,11 @@ class TaskManager(RunnerGraph):
             if was_queued:
                 self.queue.task_done()
 
-            for emitter in emitters or []:
-                emitter.drop_task(node.task)
+            for earlier in chain:
+                for emitter in emitters or []:
+                    emitter.drop_task(earlier)
 
-        if self.on_done is None:
-            return
-
-        for tracker in finished:
-            self.on_done(tracker)
+        self._notify_finished(finished)
 
     async def _await_inflight(self) -> None:
         """
@@ -383,8 +605,11 @@ class TaskManager(RunnerGraph):
         task, are admitted and run. The caller's *opts* are copied and left
         unchanged. On the copy, ``between_tasks`` runs the caller's hook, if
         one was set, and then :meth:`between_tasks`. That copy is kept so
-        :meth:`prune_tasks` drops finished tasks from its emitters. A process
-        that stays up for later submissions uses :meth:`start_runner`.
+        :meth:`prune_tasks` drops finished tasks from its emitters. This
+        method does not poll :attr:`source` when the graph is idle. It
+        returns. While work is queued, :meth:`between_tasks` still pulls
+        from the source. A process that stays up for later submissions
+        uses :meth:`start_runner`.
 
         The graph runs on a worker thread. This coroutine does not block
         the event loop for the duration of a task.
@@ -395,6 +620,8 @@ class TaskManager(RunnerGraph):
             self.prune_tasks()
             self.find_available_tasks()
             if self.root is None:
+                # Idle polling lives in start_runner. This returns instead
+                # of waiting on the source.
                 return
 
             await self._run_graph(opts)
@@ -408,8 +635,13 @@ class TaskManager(RunnerGraph):
         :meth:`between_tasks`, so tasks queued while a run is in progress
         are admitted between nodes. That copy is kept so :meth:`prune_tasks`
         drops finished tasks from its emitters. Each iteration waits until the
-        graph has work, then runs it to completion. A batch that should run
-        and then return uses :meth:`run_until_idle`.
+        graph has work, then runs it to completion. While the graph is empty
+        that wait calls :attr:`source` every :attr:`idle_poll` seconds. The
+        source must not block. A source that raises is logged, and the
+        runner polls it again. :meth:`queue_task` still wakes the wait.
+        A batch that should run and then return uses :meth:`run_until_idle`,
+        which does not poll the source once the graph is idle. While that
+        run still has work, :meth:`between_tasks` pulls from the source.
 
         The graph runs on a worker thread. This coroutine does not block
         the event loop for the duration of a task. Cancelling it finishes
@@ -435,25 +667,43 @@ class TaskTracker:
 
     .. autoattribute:: task_uuid
     .. autoattribute:: task
+    .. autoattribute:: meta
     .. autoattribute:: done
+    .. autoattribute:: response
     """
 
     #: identifier for this submission
     task_uuid: uuid.UUID
 
-    #: task that was queued
+    #: task that was queued, or the clone that finished after a reset
     task: Task
+
+    #: caller data passed to :meth:`TaskManager.queue_task`
+    meta: Any
 
     #: set once this task has finished and been pruned from the graph
     done: asyncio.Event
 
     _loop: Optional[asyncio.AbstractEventLoop]
 
-    def __init__(self, task_uuid: uuid.UUID, task: Task) -> None:
+    def __init__(self, task_uuid: uuid.UUID, task: Task, meta: Any = None) -> None:
         self.task_uuid = task_uuid
         self.task = task
+        self.meta = meta
         self.done = asyncio.Event()
         self._loop = None
+
+    @property
+    def response(self) -> List[Dict[str, Any]]:
+        """
+        Dicts the task passed to :meth:`Task.log_response`, in call order.
+
+        This is :attr:`Task.responses` on :attr:`task`. After
+        :meth:`RunnerNode.reset <automation_traverse.runner.RunnerNode.reset>`,
+        :attr:`task` is the instance that finished, so the list is the
+        one that run logged.
+        """
+        return self.task.responses
 
     def _bind_loop(self, loop: Optional[asyncio.AbstractEventLoop]) -> None:
         if loop is not None:

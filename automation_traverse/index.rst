@@ -15,8 +15,8 @@ The main workflow is:
    :class:`runner.RunOptions` and call :meth:`runner.RunnerGraph.run`.
 4. For a batch of tasks, submit them with :meth:`manager.TaskManager.queue_task`
    and await :meth:`manager.TaskManager.run_until_idle`. A process that stays
-   up uses :meth:`manager.TaskManager.start_runner`. See
-   :ref:`automation_traverse-manager`.
+   up uses :meth:`manager.TaskManager.start_runner`. A non-blocking source can
+   supply those submissions. See :ref:`automation_traverse-manager`.
 
 Parent classes listed by :class:`task.TaskMeta` become graph parents. Children
 that pass the same parent arguments share one parent node. Each child logs

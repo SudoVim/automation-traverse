@@ -294,14 +294,23 @@ class RunnerNode:
         self, recursive: bool = False, visited: Optional[Set["RunnerNode"]] = None
     ) -> None:
         """
-        Reset this node so it can be run again, then recurse to children
+        Reset this node so it can be run again, then recurse to children.
+
+        The new task is whatever :meth:`Task.clone` returns. When that is
+        a different instance, ``_cloned_from`` points at the task this
+        node was running.
         """
         visited = visited or set()
         if self in visited:
             return
 
         visited.add(self)
-        self.task = self.task.clone()
+        prev = self.task
+        self.task = prev.clone()
+        # clone() is overridable and may not record its source. The link
+        # has to be set here or prune cannot find the queued tracker.
+        if self.task is not prev:
+            self.task._cloned_from = prev  # pyright: ignore[reportPrivateUsage]
         self.run_complete = False
         self.run_attrs = {}
         self.children_complete = False

@@ -226,10 +226,15 @@ class TestPatchAttrs(unittest.TestCase):
 class TestClone(unittest.TestCase):
     def test_clone_copies_args_and_class(self) -> None:
         task = ChildTask({"shared": 9, "child_only": False})
+        task.responses.append({"kept": True})
         clone = task.clone()
         self.assertIsInstance(clone, ChildTask)
         self.assertIsNot(task, clone)
         self.assertEqual(task.args, clone.args)
+        self.assertEqual([], clone.responses)
+        self.assertIsNot(task.responses, clone.responses)
+        self.assertIsNone(clone._cloned_from)
+        self.assertEqual([{"kept": True}], task.responses)
 
 
 class TestAddEmitter(unittest.TestCase):
@@ -271,4 +276,9 @@ class TestLogResponse(unittest.TestCase):
         emitter = MagicMock()
         task.add_emitter(emitter)
         task.log_response({"ok": True})
-        emitter.log_response.assert_called_once_with(task, {"ok": True})
+        task.log_response({"n": 2})
+        emitter.log_response.assert_any_call(task, {"ok": True})
+        emitter.log_response.assert_any_call(task, {"n": 2})
+        self.assertEqual([{"ok": True}, {"n": 2}], task.responses)
+        other = SuccessTask()
+        self.assertEqual([], other.responses)

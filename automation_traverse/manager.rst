@@ -12,7 +12,8 @@ manager
    and returns a :class:`TaskTracker`. :meth:`TaskManager.run_until_idle` runs
    that queue, including tasks submitted while a node is running, and returns
    when the graph is idle. :meth:`TaskManager.start_runner` keeps admitting
-   tasks until it is cancelled. Finished nodes are removed with
+   tasks until it is cancelled, and can poll a non-blocking source while
+   idle. Finished nodes are removed with
    :meth:`RunnerGraph.clean_graph`. :meth:`TaskManager.prune_tasks` drops
    each removed task from the emitters on the
    :class:`~automation_traverse.runner.RunOptions` the manager ran with.
@@ -27,7 +28,11 @@ from the batch has finished: follow-up tasks queued from ``run`` are included.
 :attr:`~automation_traverse.task.Task.status`, ``error``, and ``error_text``.
 Awaiting the tracker waits on the same completion as :attr:`TaskTracker.done`.
 A dict passed to :meth:`~automation_traverse.task.Task.log_response` is
-delivered to the emitters on :class:`~automation_traverse.runner.RunOptions`.
+appended to :attr:`~automation_traverse.task.Task.responses` and delivered
+to the emitters on :class:`~automation_traverse.runner.RunOptions`.
+:attr:`TaskTracker.response` is that list. Pass ``meta`` to
+:meth:`TaskManager.queue_task` to attach caller data. It is stored on
+:attr:`TaskTracker.meta` and is not interpreted.
 
 :meth:`TaskManager.run_until_idle` and :meth:`TaskManager.start_runner` copy
 the options they are given and leave that object unchanged. The copy calls
@@ -58,43 +63,58 @@ Pass ``on_done`` as a keyword to :class:`TaskManager` to act on each
 submission as it finishes. :meth:`TaskManager.prune_tasks` calls that
 function with the :class:`TaskTracker` after marking it done and
 removing it from :attr:`TaskManager.trackers`. :attr:`TaskTracker.done`
-is set and :attr:`TaskTracker.task` already has its status. The object
-:meth:`TaskManager.queue_task` returned stays usable. The call is
+is set and :attr:`TaskTracker.task` already has its status.
+:attr:`TaskTracker.meta` and :attr:`TaskTracker.response` are set.
+The object :meth:`TaskManager.queue_task` returned stays usable. The call is
 synchronous and runs on the thread that is pruning. During
 :meth:`TaskManager.run_until_idle` and :meth:`TaskManager.start_runner`
 that thread is the worker running the graph, not the event loop, so the
-callback cannot assume it is on the loop. If the callback raises, the
-exception propagates to the caller. Every submission that prune removed
-is still marked done, and callbacks after the one that raised are not
-called.
+callback cannot assume it is on the loop. If a callback raises, the
+others in that prune still run. After they finish, one exception is
+re-raised. Several are raised together as an ``ExceptionGroup`` on
+Python 3.11 and newer. On Python 3.10 the first is re-raised and the
+others are logged. Every submission that prune removed is still marked
+done. Each callback drops its tracker again in a ``finally``. A
+callback that queues the same task again keeps that new submission.
+
+``source`` is any callable. It must not block. Each call returns the
+``(task, meta)`` pairs that are ready now, often none. The manager
+queues each pair with :meth:`TaskManager.queue_task`. An exception
+from the source is logged and that poll is treated as empty. Pairs
+already queued before the exception stay queued, and the runner calls
+the source again on the next poll. :meth:`TaskManager.between_tasks`
+calls the source and queues those pairs before it admits
+:attr:`TaskManager.queue`. While the graph is empty,
+:meth:`TaskManager.start_runner` calls the source every ``idle_poll``
+seconds. The default is one second, and the value must be greater than
+zero. :meth:`TaskManager.queue_task` still submits work from inside the
+process and wakes that wait. :meth:`TaskManager.run_until_idle` does
+not poll the source when the graph is idle. It returns. While that run
+still has work, ``between_tasks`` still pulls from the source.
+
+:meth:`~automation_traverse.runner.RunnerNode.reset` replaces a task
+with a clone that has its own response list. Prune points
+:attr:`TaskTracker.task` at the instance that finished, so
+:attr:`TaskTracker.response` and the status come from that run.
+:meth:`TaskManager.between_tasks` removes a finished node before the
+runner's rerun loop, so ``rerun_failures`` does not replay a submission
+this manager has already pruned.
 
 The worker below indexes a catalog. The index task submits one store task per
-page. The caller waits until the index task and those store tasks have
-finished, then reads the stored flag from a small emitter that records
-responses.
+page, with the page number as ``meta``. The caller waits until the index
+task and those store tasks have finished, then reads each store task's
+response from its tracker.
 
 .. code-block:: python
 
    import asyncio
 
-   from automation_traverse.emitters.emitter import Emitter
    from automation_traverse.emitters.terminal import TerminalEmitter
    from automation_traverse.manager import TaskManager
    from automation_traverse.runner import RunOptions
    from automation_traverse.task import RUN_SUCCESS, Task
 
    manager = TaskManager()
-
-
-   class ResponseLog(Emitter):
-       """Keep the dict passed to ``Task.log_response``."""
-
-       def __init__(self) -> None:
-           super().__init__()
-           self.responses = {}
-
-       def log_response(self, task, response) -> None:
-           self.responses[task] = response
 
 
    class StoreEntry(Task):
@@ -123,28 +143,27 @@ responses.
                                "url": f"https://example.com/items/{page}",
                                "published": "2026-01-01",
                            }
-                       )
+                       ),
+                       {"page": page},
                    )
                )
            self.log_response({"pages": self.args["page_limit"]})
 
 
-   responses = ResponseLog()
-
-
    async def main() -> None:
-       opts = RunOptions(
-           emitters=[TerminalEmitter(use_color=False), responses],
-       )
+       opts = RunOptions(emitters=[TerminalEmitter(use_color=False)])
        tracker = manager.queue_task(IndexCatalog({"page_limit": 2}))
        await manager.run_until_idle(opts)
        if tracker.task.status != RUN_SUCCESS:
            raise RuntimeError(tracker.task.error_text)
 
+       assert tracker.response == [{"pages": 2}]
        for entry in tracker.task.entries:
            if entry.task.status != RUN_SUCCESS:
                raise RuntimeError(entry.task.error_text)
-           assert responses.responses[entry.task]["stored"] is True
+           assert entry.response == [
+               {"url": entry.task.args["url"], "stored": True}
+           ]
 
 
    if __name__ == "__main__":

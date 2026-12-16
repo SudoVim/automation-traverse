@@ -161,6 +161,10 @@ class Task(metaclass=TaskMeta):
     are required to run this task with their associated default values. This
     ``dict`` will have the loaded configuration patched on top of it.
 
+    :attr:`responses` is an empty list on each instance. A subclass that
+    overrides ``__init__`` must call ``super().__init__`` so that list
+    exists.
+
     The :attr:`PRESENTED_ATTRS` attribute defines attributes created during
     the :meth:`setup` method. When running tasks as a graph, each parent node
     will be run in turn, and its presented attributes will be transferred to
@@ -181,6 +185,7 @@ class Task(metaclass=TaskMeta):
     .. autoattribute:: time_taken
     .. autoattribute:: error
     .. autoattribute:: error_text
+    .. autoattribute:: responses
 
     .. automethod:: get_config
     .. automethod:: set_config_filepath
@@ -196,6 +201,7 @@ class Task(metaclass=TaskMeta):
     .. automethod:: execute_run
     .. automethod:: execute_teardown
     .. automethod:: execute
+    .. automethod:: log_response
     .. automethod:: clone
     """
 
@@ -248,7 +254,19 @@ class Task(metaclass=TaskMeta):
     #: the text of the raised error (if any)
     error_text: Optional[str]
 
+    #: dicts passed to :meth:`log_response`, oldest first. A subclass that
+    #: overrides ``__init__`` must call ``super().__init__`` so this exists.
+    responses: List[Dict[str, Any]]
+
+    # Instance this one was cloned from. TaskManager follows this after
+    # RunnerNode.reset replaces the task that was queued.
+    _cloned_from: Optional["Task"]
+
     def __init__(self, args: Optional[TaskAttributes] = None) -> None:
+        """
+        A subclass that overrides this method must call ``super().__init__``
+        so :attr:`responses` exists.
+        """
         self.args = args or {}
         self.teardown_stack = collections.deque()
         self.context = TraverseContext["Task"](
@@ -260,6 +278,8 @@ class Task(metaclass=TaskMeta):
         self.error_text = None
         self.status = None
         self.config = None
+        self.responses = []
+        self._cloned_from = None
 
     def get_config(self, key: str, skip_empty: bool = True) -> Optional[Any]:
         """
@@ -497,12 +517,21 @@ class Task(metaclass=TaskMeta):
     def log_response(self, response: Dict[str, Any]) -> None:
         """
         Log the response of this task to the given *response*.
+
+        *response* is appended to :attr:`responses` and forwarded to
+        the task's context, which delivers it to the emitters.
         """
+        self.responses.append(response)
         self.context.log_response(self, response)
 
     def clone(self):
         """
         clone this instance
+
+        The clone has its own :attr:`responses` list.
+        :meth:`~automation_traverse.runner.RunnerNode.reset` records the
+        instance it replaced, including when a subclass replaces this
+        method and does not.
         """
         return self.__class__(self.args)
 
