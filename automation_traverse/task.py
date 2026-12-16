@@ -161,6 +161,10 @@ class Task(metaclass=TaskMeta):
     are required to run this task with their associated default values. This
     ``dict`` will have the loaded configuration patched on top of it.
 
+    :attr:`responses` is an empty list on each instance. A subclass that
+    overrides ``__init__`` must call ``super().__init__`` so that list
+    exists.
+
     The :attr:`PRESENTED_ATTRS` attribute defines attributes created during
     the :meth:`setup` method. When running tasks as a graph, each parent node
     will be run in turn, and its presented attributes will be transferred to
@@ -250,7 +254,8 @@ class Task(metaclass=TaskMeta):
     #: the text of the raised error (if any)
     error_text: Optional[str]
 
-    #: dicts passed to :meth:`log_response`, oldest first
+    #: dicts passed to :meth:`log_response`, oldest first. A subclass that
+    #: overrides ``__init__`` must call ``super().__init__`` so this exists.
     responses: List[Dict[str, Any]]
 
     # Instance this one was cloned from. TaskManager follows this after
@@ -258,6 +263,10 @@ class Task(metaclass=TaskMeta):
     _cloned_from: Optional["Task"]
 
     def __init__(self, args: Optional[TaskAttributes] = None) -> None:
+        """
+        A subclass that overrides this method must call ``super().__init__``
+        so :attr:`responses` exists.
+        """
         self.args = args or {}
         self.teardown_stack = collections.deque()
         self.context = TraverseContext["Task"](
@@ -519,16 +528,12 @@ class Task(metaclass=TaskMeta):
         """
         clone this instance
 
-        The clone has its own :attr:`responses` list. ``_cloned_from``
-        points at this instance so a manager can follow the task a
-        rerun actually executed after
-        :meth:`~automation_traverse.runner.RunnerNode.reset`. A subclass
-        that replaces this method should set ``_cloned_from`` on the
-        object it returns.
+        The clone has its own :attr:`responses` list.
+        :meth:`~automation_traverse.runner.RunnerNode.reset` records the
+        instance it replaced, including when a subclass replaces this
+        method and does not.
         """
-        cloned = self.__class__(self.args)
-        cloned._cloned_from = self
-        return cloned
+        return self.__class__(self.args)
 
     @override
     def __str__(self) -> str:

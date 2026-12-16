@@ -233,7 +233,7 @@ class TestClone(unittest.TestCase):
         self.assertEqual(task.args, clone.args)
         self.assertEqual([], clone.responses)
         self.assertIsNot(task.responses, clone.responses)
-        self.assertIs(task, clone._cloned_from)
+        self.assertIsNone(clone._cloned_from)
         self.assertEqual([{"kept": True}], task.responses)
 
 

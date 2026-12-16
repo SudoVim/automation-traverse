@@ -11,7 +11,7 @@ manager
    :meth:`TaskManager.queue_task` places the task on :attr:`TaskManager.queue`
    and returns a :class:`TaskTracker`. :meth:`TaskManager.run_until_idle` runs
    that queue, including tasks submitted while a node is running, and returns
-   when the graph is idle.    :meth:`TaskManager.start_runner` keeps admitting
+   when the graph is idle. :meth:`TaskManager.start_runner` keeps admitting
    tasks until it is cancelled, and can poll a non-blocking source while
    idle. Finished nodes are removed with
    :meth:`RunnerGraph.clean_graph`. :meth:`TaskManager.prune_tasks` drops
@@ -69,23 +69,28 @@ The object :meth:`TaskManager.queue_task` returned stays usable. The call is
 synchronous and runs on the thread that is pruning. During
 :meth:`TaskManager.run_until_idle` and :meth:`TaskManager.start_runner`
 that thread is the worker running the graph, not the event loop, so the
-callback cannot assume it is on the loop. If the callback raises, the
-exception propagates to the caller. Every submission that prune removed
-is still marked done, and callbacks after the one that raised are not
-called. Each callback also drops its tracker again in a ``finally``.
+callback cannot assume it is on the loop. If a callback raises, the
+others in that prune still run. After they finish, one exception is
+re-raised. Several are raised together as an ``ExceptionGroup`` on
+Python 3.11 and newer. On Python 3.10 the first is re-raised and the
+others are logged. Every submission that prune removed is still marked
+done. Each callback drops its tracker again in a ``finally``. A
+callback that queues the same task again keeps that new submission.
 
-Pass ``source`` to pull work from outside the process. The callable
-must not block. Each call returns the ``(task, meta)`` pairs that are
-ready now, often none. The manager queues each pair with
-:meth:`TaskManager.queue_task`. :meth:`TaskManager.between_tasks` calls
-the source and queues those pairs before it admits
+``source`` is any callable. It must not block. Each call returns the
+``(task, meta)`` pairs that are ready now, often none. The manager
+queues each pair with :meth:`TaskManager.queue_task`. An exception
+from the source is logged and that poll is treated as empty. Pairs
+already queued before the exception stay queued, and the runner calls
+the source again on the next poll. :meth:`TaskManager.between_tasks`
+calls the source and queues those pairs before it admits
 :attr:`TaskManager.queue`. While the graph is empty,
 :meth:`TaskManager.start_runner` calls the source every ``idle_poll``
-seconds (one second by default) instead of only waiting on the queue.
-:meth:`TaskManager.queue_task` still submits work from inside the
+seconds. The default is one second, and the value must be greater than
+zero. :meth:`TaskManager.queue_task` still submits work from inside the
 process and wakes that wait. :meth:`TaskManager.run_until_idle` does
-not poll while idle. It returns once the graph is empty. During that
-run, ``between_tasks`` still calls the source.
+not poll the source when the graph is idle. It returns. While that run
+still has work, ``between_tasks`` still pulls from the source.
 
 :meth:`~automation_traverse.runner.RunnerNode.reset` replaces a task
 with a clone that has its own response list. Prune points

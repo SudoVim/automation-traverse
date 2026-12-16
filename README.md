@@ -45,16 +45,24 @@ created it, and keeps its own config. Config read through a presented entity
 is the parent's.
 
 `Task.log_response` appends each dict to `task.responses` and still forwards
-it to the emitters. `tracker.response` is that list. Pass `on_done` to be
-called with the tracker when the submission finishes. The callback runs on
-the worker that is pruning, and `meta` is on the tracker it receives.
+it to the emitters. `tracker.response` is that list. A subclass that
+overrides `__init__` must call `super().__init__` so `responses` exists.
+Pass `on_done` to be called with the tracker when the submission finishes.
+The callback runs on the worker that is pruning, and `meta` is on the
+tracker it receives. Every finished submission in that prune is notified.
+If several callbacks raise, Python 3.11 and newer raise an `ExceptionGroup`
+after the batch. Python 3.10 re-raises the first and logs the rest.
 
-`TaskManager(source=..., idle_poll=1.0)` takes a source that must not block.
-Each call returns the `(task, meta)` pairs ready right now. `between_tasks`
-queues those pairs before it admits the queue. While the graph is empty,
-`start_runner` calls the source every `idle_poll` seconds. `queue_task` still
-submits work from inside the process. `run_until_idle` does not poll once the
-graph is idle.
+`TaskManager(source=..., idle_poll=1.0)` takes any callable source. It must
+not block. `idle_poll` must be greater than zero. Each call returns the
+`(task, meta)` pairs ready right now. `between_tasks` queues those pairs
+before it admits the queue. A source that raises is logged, that poll is
+treated as empty, and pairs already queued stay queued. While the graph is
+empty, `start_runner` calls the source every `idle_poll` seconds.
+`queue_task` still submits work from inside the process. `run_until_idle`
+does not poll the source once the graph is idle. While a run still has
+work, `between_tasks` pulls from the source. `TaskSource` is exported from
+the package.
 
 ```python
 import asyncio

@@ -1,5 +1,7 @@
 import asyncio
+import builtins
 import copy
+import logging
 import queue as _queue
 import threading
 import uuid
@@ -9,6 +11,8 @@ from typing_extensions import override
 
 from automation_traverse.runner import RunnerGraph, RunOptions
 from automation_traverse.task import Task
+
+logger = logging.getLogger(__name__)
 
 
 def _running_loop() -> Optional[asyncio.AbstractEventLoop]:
@@ -32,6 +36,31 @@ def _call_on_loop(
         # The loop is already closed. Still run the callback so an
         # asyncio.Event flag updates for is_set() observers.
         callback()
+
+
+def _raise_on_done_errors(errors: List[BaseException]) -> None:
+    """
+    Raise *errors* after every callback in a prune has run.
+
+    One exception is re-raised on its own. Several become an
+    ``ExceptionGroup`` when that type exists, which it does on Python
+    3.11 and newer. Otherwise the first is re-raised and the rest are
+    logged.
+    """
+    if not errors:
+        return
+
+    if len(errors) == 1:
+        raise errors[0]
+
+    group: Any = getattr(builtins, "ExceptionGroup", None)
+    if group is not None:
+        raise group("on_done callbacks failed", errors)
+
+    for extra in errors[1:]:
+        logger.error("on_done callback failed", exc_info=extra)
+
+    raise errors[0]
 
 
 # Returns the ``(task, meta)`` pairs ready to queue right now.
@@ -74,12 +103,13 @@ class TaskManager(RunnerGraph):
     runs on the thread that is pruning. During those runner methods that
     thread is the worker, not the event loop.
 
-    Pass ``source`` to pull ``(task, meta)`` pairs from outside the
-    process. The callable must not block. Each call returns only the
-    pairs that are ready now, and each pair is queued with
-    :meth:`queue_task`. ``idle_poll`` is how many seconds
-    :meth:`start_runner` waits between those calls while the graph is
-    empty.
+    Pass ``source`` as any callable that returns ``(task, meta)`` pairs.
+    It must not block. Each call returns only the pairs that are ready
+    now, and each pair is queued with :meth:`queue_task`. An exception
+    from the source is logged and that poll is treated as empty. Pairs
+    already queued before the exception stay queued.
+    ``idle_poll`` is how many seconds :meth:`start_runner` waits between
+    those calls while the graph is empty. It must be greater than zero.
 
     .. autoattribute:: on_done
     .. autoattribute:: source
@@ -104,7 +134,7 @@ class TaskManager(RunnerGraph):
     source: Optional[TaskSource]
 
     #: seconds :meth:`start_runner` waits between :attr:`source` calls
-    #: while the graph is empty
+    #: while the graph is empty. Must be greater than zero.
     idle_poll: float
 
     #: only queued or running submissions, keyed by tracker UUID
@@ -128,6 +158,9 @@ class TaskManager(RunnerGraph):
         source: Optional[TaskSource] = None,
         idle_poll: float = 1.0,
     ) -> None:
+        if idle_poll <= 0:
+            raise ValueError("idle_poll must be greater than 0")
+
         super().__init__([])
 
         self.on_done = on_done
@@ -203,13 +236,30 @@ class TaskManager(RunnerGraph):
         Queue every pair :attr:`source` returns right now.
 
         The callable must not block. Nothing is queued when no source
-        was set, or when the source returns an empty iterable.
+        was set, or when the source returns an empty iterable. An
+        exception from the source is logged and ends this poll. Pairs
+        already queued before that exception stay on :attr:`queue`.
+        The runner calls the source again on the next poll.
         """
         source = self.source
         if source is None:
             return
 
-        for task, meta in source():
+        try:
+            ready = iter(source())
+        except Exception:
+            logger.exception("task source failed")
+            return
+
+        while True:
+            try:
+                task, meta = next(ready)
+            except StopIteration:
+                return
+            except Exception:
+                logger.exception("task source failed")
+                return
+
             _ = self.queue_task(task, meta)
 
     def _admit(self, task: Task) -> None:
@@ -373,19 +423,26 @@ class TaskManager(RunnerGraph):
         """
         Call :attr:`on_done` for each tracker already removed from the maps.
 
-        Each call forgets that tracker again in a ``finally``, so a raise
-        cannot leave it recorded. The exception propagates. Later callbacks
-        in this batch are not run. Those trackers were removed before any
-        callback, so they stay forgotten too.
+        Each call forgets that tracker again in a ``finally``. A callback
+        that queues the same task object again keeps that new submission.
+        Every callback in this batch runs. Exceptions are collected and
+        raised after the batch: one exception is re-raised, and several
+        become an :class:`ExceptionGroup` on Python 3.11 and newer. On
+        older versions the first is re-raised and the rest are logged.
         """
         if self.on_done is None:
             return
 
+        errors: List[BaseException] = []
         for tracker in finished:
             try:
                 self.on_done(tracker)
+            except Exception as exc:
+                errors.append(exc)
             finally:
                 self._forget_tracker(tracker)
+
+        _raise_on_done_errors(errors)
 
     def prune_tasks(self) -> None:
         """
@@ -416,8 +473,12 @@ class TaskManager(RunnerGraph):
         callback runs. Each callback also forgets its tracker in a
         ``finally``. A callback that raises still leaves every submission
         removed by this call marked done, forgotten, and dropped from the
-        emitters. The exception propagates, and callbacks later in that
-        same call are not run.
+        emitters. The remaining callbacks in that call still run. One
+        exception is re-raised after the batch. Several are raised
+        together as an :class:`ExceptionGroup` on Python 3.11 and newer.
+        On older versions the first is re-raised and the rest are logged.
+        A callback that queues the same task again keeps that new
+        submission.
         """
         emitters = self._run_opts.emitters if self._run_opts is not None else None
         finished: List["TaskTracker"] = []
@@ -525,8 +586,11 @@ class TaskManager(RunnerGraph):
         task, are admitted and run. The caller's *opts* are copied and left
         unchanged. On the copy, ``between_tasks`` runs the caller's hook, if
         one was set, and then :meth:`between_tasks`. That copy is kept so
-        :meth:`prune_tasks` drops finished tasks from its emitters. A process
-        that stays up for later submissions uses :meth:`start_runner`.
+        :meth:`prune_tasks` drops finished tasks from its emitters. This
+        method does not poll :attr:`source` when the graph is idle. It
+        returns. While work is queued, :meth:`between_tasks` still pulls
+        from the source. A process that stays up for later submissions
+        uses :meth:`start_runner`.
 
         The graph runs on a worker thread. This coroutine does not block
         the event loop for the duration of a task.
@@ -552,9 +616,11 @@ class TaskManager(RunnerGraph):
         drops finished tasks from its emitters. Each iteration waits until the
         graph has work, then runs it to completion. While the graph is empty
         that wait calls :attr:`source` every :attr:`idle_poll` seconds. The
-        source must not block. :meth:`queue_task` still wakes the wait.
+        source must not block. A source that raises is logged, and the
+        runner polls it again. :meth:`queue_task` still wakes the wait.
         A batch that should run and then return uses :meth:`run_until_idle`,
-        which does not poll the source once the graph is idle.
+        which does not poll the source once the graph is idle. While that
+        run still has work, :meth:`between_tasks` pulls from the source.
 
         The graph runs on a worker thread. This coroutine does not block
         the event loop for the duration of a task. Cancelling it finishes

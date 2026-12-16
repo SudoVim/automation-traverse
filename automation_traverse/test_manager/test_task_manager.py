@@ -1,13 +1,46 @@
 import asyncio
+import builtins
 import threading
-import time
 import unittest
 from contextlib import suppress
 from typing import Any
+from unittest import mock
 from unittest.mock import MagicMock
 
 from ..emitters.emitter import Emitter
 from ..manager import TaskManager, TaskTracker
+
+
+async def timeout_immediately(awaitable: Any, timeout: float | None = None) -> None:
+    """
+    Stand in for ``asyncio.wait_for`` and time out without sleeping.
+
+    Yield once so the rest of the event loop can run. A timeout that
+    never awaits would busy-loop inside ``start_runner``.
+    """
+    close = getattr(awaitable, "close", None)
+    if close is not None:
+        close()
+
+    await asyncio.sleep(0)
+    raise asyncio.TimeoutError()
+
+
+def assert_callback_errors(
+    case: unittest.TestCase, exc: BaseException, messages: list[str]
+) -> None:
+    """
+    *exc* is the single error, or an ExceptionGroup of *messages* on 3.11+.
+    """
+    group = getattr(builtins, "ExceptionGroup", None)
+    if group is not None and len(messages) > 1:
+        case.assertIsInstance(exc, group)
+        case.assertEqual(messages, [str(item) for item in exc.exceptions])
+        return
+
+    case.assertEqual(messages[0], str(exc))
+
+
 from ..runner import RunOptions
 from ..task import RUN_ERROR, RUN_FAIL, RUN_SUCCESS, Task
 
@@ -34,6 +67,18 @@ class TestTaskManagerInit(unittest.TestCase):
         self.assertIsNone(manager.root)
         self.assertEqual({}, manager.all_nodes)
         self.assertTrue(manager.queue.empty())
+
+    def test_task_source_is_exported(self) -> None:
+        from automation_traverse import TaskSource
+        from automation_traverse.manager import TaskSource as manager_alias
+
+        self.assertIs(TaskSource, manager_alias)
+
+    def test_idle_poll_must_be_positive(self) -> None:
+        with self.assertRaises(ValueError):
+            TaskManager(idle_poll=0)
+        with self.assertRaises(ValueError):
+            TaskManager(idle_poll=-0.5)
 
 
 class TestQueueTask(unittest.TestCase):
@@ -157,33 +202,58 @@ class TestOnDone(unittest.TestCase):
         manager.prune_tasks()
         self.assertEqual([], notified)
 
-    def test_raising_callback_marks_the_batch_and_stops(self) -> None:
+    def test_raising_callbacks_all_run_and_are_raised_together(self) -> None:
         notified: list[TaskTracker] = []
 
         def on_done(tracker: TaskTracker) -> None:
             notified.append(tracker)
-            raise RuntimeError("reply failed")
+            raise RuntimeError(str(tracker.meta))
 
         manager = TaskManager(on_done=on_done)
-        first = manager.queue_task(SimpleTask())
-        second = manager.queue_task(SimpleTask())
+        first = manager.queue_task(SimpleTask(), meta="first")
+        second = manager.queue_task(SimpleTask(), meta="second")
         manager.find_available_tasks()
         self.assertTrue(manager.run())
 
-        with self.assertRaises(RuntimeError) as caught:
+        with self.assertRaises(Exception) as caught:
             manager.prune_tasks()
 
-        self.assertEqual("reply failed", str(caught.exception))
-        self.assertEqual(1, len(notified))
-        self.assertIn(notified[0], (first, second))
+        self.assertEqual([first, second], notified)
+        assert_callback_errors(self, caught.exception, ["first", "second"])
         self.assertTrue(first.done.is_set())
         self.assertTrue(second.done.is_set())
         self.assertNotIn(first.task_uuid, manager.trackers)
         self.assertNotIn(second.task_uuid, manager.trackers)
         self.assertEqual(RUN_SUCCESS, first.task.status)
         self.assertEqual(RUN_SUCCESS, second.task.status)
-
         self.assertEqual(0, manager.queue.unfinished_tasks)
+
+    def test_requeue_during_a_raising_callback_keeps_the_new_tracker(self) -> None:
+        follow: list[TaskTracker] = []
+
+        def on_done(tracker: TaskTracker) -> None:
+            if tracker.meta == "first":
+                follow.append(manager.queue_task(tracker.task, meta="again"))
+            raise RuntimeError(str(tracker.meta))
+
+        manager = TaskManager(on_done=on_done)
+        original = SimpleTask()
+        first = manager.queue_task(original, meta="first")
+        second = manager.queue_task(SimpleTask(), meta="second")
+        manager.find_available_tasks()
+        self.assertTrue(manager.run())
+
+        with self.assertRaises(Exception) as caught:
+            manager.prune_tasks()
+
+        assert_callback_errors(self, caught.exception, ["first", "second"])
+        self.assertEqual(1, len(follow))
+        self.assertNotIn(first.task_uuid, manager.trackers)
+        self.assertNotIn(second.task_uuid, manager.trackers)
+        self.assertIn(follow[0].task_uuid, manager.trackers)
+        self.assertIs(original, follow[0].task)
+        self.assertEqual("again", follow[0].meta)
+        self.assertFalse(follow[0].done.is_set())
 
     def test_raising_callback_propagates_from_run_until_idle(self) -> None:
         def on_done(_tracker: TaskTracker) -> None:
@@ -275,10 +345,13 @@ class TestTrackerMeta(unittest.TestCase):
         self.assertNotIn(tracker.task_uuid, manager.trackers)
 
     def test_raising_callback_still_forgets_the_tracker(self) -> None:
+        seen: list[Any] = []
+
         def on_done(tracker: TaskTracker) -> None:
-            self.assertEqual({"id": 1}, tracker.meta)
             self.assertNotIn(tracker.task_uuid, manager.trackers)
-            raise RuntimeError("reply failed")
+            seen.append(tracker.meta)
+            if tracker.meta == {"id": 1}:
+                raise RuntimeError("reply failed")
 
         manager = TaskManager(on_done=on_done)
         first = manager.queue_task(SimpleTask(), {"id": 1})
@@ -290,6 +363,7 @@ class TestTrackerMeta(unittest.TestCase):
             manager.prune_tasks()
 
         self.assertEqual("reply failed", str(caught.exception))
+        self.assertEqual([{"id": 1}, {"id": 2}], seen)
         self.assertTrue(first.done.is_set())
         self.assertTrue(second.done.is_set())
         self.assertNotIn(first.task_uuid, manager.trackers)
@@ -359,6 +433,39 @@ class TestTrackerResponse(unittest.TestCase):
         self.assertNotIn(queued, emitter.tasks)
         self.assertNotIn(ran, emitter.tasks)
 
+    def test_clone_override_still_keeps_the_tracker(self) -> None:
+        class Fresh(Task):
+            DISCOVER = True
+
+            def clone(self) -> "Fresh":
+                return self.__class__(self.args)
+
+            def run(self) -> None:
+                self.log_response({"id": id(self)})
+
+        manager = TaskManager()
+        queued = Fresh()
+        tracker = manager.queue_task(queued, meta="fresh")
+        manager.find_available_tasks()
+        assert manager.root is not None
+        node = next(n for n in manager.root if n.task is queued)
+        node.reset()
+        ran = node.task
+        self.assertIsNot(queued, ran)
+        self.assertIsNone(queued.clone()._cloned_from)
+        self.assertIs(queued, ran._cloned_from)
+
+        self.assertTrue(manager.run())
+        manager.prune_tasks()
+
+        self.assertIs(ran, tracker.task)
+        self.assertEqual([{"id": id(ran)}], tracker.response)
+        self.assertEqual(RUN_SUCCESS, tracker.task.status)
+        self.assertEqual("fresh", tracker.meta)
+        self.assertTrue(tracker.done.is_set())
+        self.assertNotIn(tracker.task_uuid, manager.trackers)
+        self.assertEqual(0, manager.queue.unfinished_tasks)
+
 
 class _OrderingManager(TaskManager):
     def __init__(self, order: list[str], **kwargs: Any) -> None:
@@ -406,26 +513,23 @@ class TestTaskSource(unittest.TestCase):
         self.assertEqual(["prune", "source", "admit"], order)
         self.assertEqual(2, len(manager.trackers))
 
-    def test_start_runner_polls_while_idle(self) -> None:
-        calls: list[float] = []
-        produced = False
+    def test_start_runner_admits_source_work_before_idle_wait(self) -> None:
+        calls = {"n": 0}
 
         def source() -> list[tuple[Task, Any]]:
-            nonlocal produced
-            calls.append(time.monotonic())
-            if len(calls) < 3 or produced:
-                return []
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return [(SimpleTask(), {"ready": True})]
 
-            produced = True
-            return [(SimpleTask(), {"n": len(calls)})]
+            return []
 
-        seen: list[Any] = []
-        manager = TaskManager(source=source, on_done=seen.append, idle_poll=0.05)
+        seen: list[TaskTracker] = []
+        manager = TaskManager(source=source, on_done=seen.append, idle_poll=30)
 
         async def run() -> None:
             runner = asyncio.create_task(manager.start_runner())
             try:
-                for _ in range(50):
+                for _ in range(100):
                     if seen:
                         break
                     await asyncio.sleep(0.02)
@@ -437,12 +541,132 @@ class TestTaskSource(unittest.TestCase):
                     await runner
 
         asyncio.run(run())
-        self.assertGreaterEqual(len(calls), 3)
-        self.assertGreaterEqual(calls[2] - calls[0], 0.04)
+        self.assertEqual([{"ready": True}], [tracker.meta for tracker in seen])
+        self.assertTrue(seen[0].done.is_set())
+        self.assertEqual(RUN_SUCCESS, seen[0].task.status)
+        self.assertGreaterEqual(calls["n"], 1)
+
+    def test_start_runner_polls_while_idle(self) -> None:
+        calls = {"n": 0}
+        produced = False
+        timeouts: list[float | None] = []
+
+        def source() -> list[tuple[Task, Any]]:
+            nonlocal produced
+            calls["n"] += 1
+            if calls["n"] < 3 or produced:
+                return []
+
+            produced = True
+            return [(SimpleTask(), {"n": calls["n"]})]
+
+        async def record_timeout(awaitable: Any, timeout: float | None = None) -> None:
+            timeouts.append(timeout)
+            await timeout_immediately(awaitable, timeout)
+
+        seen: list[Any] = []
+        manager = TaskManager(source=source, on_done=seen.append, idle_poll=0.05)
+
+        async def run() -> None:
+            runner = asyncio.create_task(manager.start_runner())
+            try:
+                for _ in range(100):
+                    if seen:
+                        break
+                    await asyncio.sleep(0.02)
+                else:
+                    self.fail("source task was not finished")
+            finally:
+                runner.cancel()
+                with suppress(asyncio.CancelledError):
+                    await runner
+
+        with mock.patch("automation_traverse.manager.asyncio.wait_for", record_timeout):
+            asyncio.run(run())
+
+        self.assertGreaterEqual(calls["n"], 3)
+        self.assertGreaterEqual(timeouts.count(0.05), 2)
         self.assertEqual([{"n": 3}], [tracker.meta for tracker in seen])
         self.assertTrue(seen[0].done.is_set())
         self.assertEqual(RUN_SUCCESS, seen[0].task.status)
         self.assertNotIn(seen[0].task_uuid, manager.trackers)
+
+    def test_between_tasks_keeps_pairs_queued_before_a_source_error(self) -> None:
+        kept = SimpleTask()
+
+        def source() -> Any:
+            def pairs():
+                yield kept, {"kept": True}
+                raise RuntimeError("redis down")
+
+            return pairs()
+
+        manager = TaskManager(source=source)
+        with self.assertLogs("automation_traverse.manager", level="ERROR") as logs:
+            manager.between_tasks()
+
+        self.assertTrue(any("redis down" in line for line in logs.output))
+        self.assertIn(kept, graph_tasks(manager))
+        self.assertTrue(manager.queue.empty())
+        tracker = next(item for item in manager.trackers.values() if item.task is kept)
+        self.assertEqual({"kept": True}, tracker.meta)
+
+    def test_raising_source_keeps_queued_pairs_and_retries(self) -> None:
+        calls = {"n": 0}
+        kept = SimpleTask()
+        produced = False
+
+        def source() -> Any:
+            nonlocal produced
+            calls["n"] += 1
+            if calls["n"] == 1:
+
+                def pairs():
+                    yield kept, {"kept": True}
+                    raise RuntimeError("redis down")
+
+                return pairs()
+
+            if calls["n"] < 3:
+                raise RuntimeError("still down")
+
+            if produced:
+                return []
+
+            produced = True
+            return [(SimpleTask(), {"later": True})]
+
+        seen: list[Any] = []
+        manager = TaskManager(source=source, on_done=seen.append, idle_poll=30)
+
+        async def run() -> None:
+            runner = asyncio.create_task(manager.start_runner())
+            try:
+                for _ in range(100):
+                    if len(seen) >= 2:
+                        break
+                    await asyncio.sleep(0.02)
+                else:
+                    self.fail("source did not recover")
+            finally:
+                runner.cancel()
+                with suppress(asyncio.CancelledError):
+                    await runner
+
+        with self.assertLogs("automation_traverse.manager", level="ERROR") as logs:
+            with mock.patch(
+                "automation_traverse.manager.asyncio.wait_for", timeout_immediately
+            ):
+                asyncio.run(run())
+
+        self.assertTrue(any("redis down" in line for line in logs.output))
+        self.assertTrue(any("still down" in line for line in logs.output))
+        self.assertEqual(
+            [{"kept": True}, {"later": True}], [tracker.meta for tracker in seen]
+        )
+        self.assertTrue(all(tracker.done.is_set() for tracker in seen))
+        self.assertEqual(RUN_SUCCESS, seen[0].task.status)
+        self.assertIs(kept, seen[0].task)
 
     def test_queue_task_runs_while_a_source_is_idle(self) -> None:
         def source() -> list[tuple[Task, Any]]:
@@ -614,7 +838,7 @@ class TestPruneDropsEmitterTasks(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             manager.prune_tasks()
 
-        self.assertEqual([True], seen)
+        self.assertEqual([True, True], seen)
         self.assertNotIn(first.task, emitter.tasks)
         self.assertNotIn(second.task, emitter.tasks)
         self.assertTrue(first.done.is_set())
