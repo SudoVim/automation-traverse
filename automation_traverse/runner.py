@@ -189,7 +189,6 @@ class RunResult:
 
         return found[index]
 
-    @override
     def __bool__(self) -> bool:
         return self.success
 

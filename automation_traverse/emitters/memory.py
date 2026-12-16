@@ -59,10 +59,15 @@ class _RetainedFile:
     File object whose writes are copied onto a :class:`FileRecord`.
     """
 
+    _record: FileRecord
+    _binary: bool
+    _chunks: List[bytes]
+    closed: bool
+
     def __init__(self, record: FileRecord, binary: bool) -> None:
         self._record = record
         self._binary = binary
-        self._chunks: List[bytes] = []
+        self._chunks = []
         self.closed = False
 
     def write(self, data: Union[str, bytes, bytearray]) -> int:
@@ -72,7 +77,7 @@ class _RetainedFile:
         if self._binary:
             if not isinstance(data, (bytes, bytearray)):
                 raise TypeError(
-                    "a bytes-like object is required, not " f"{type(data).__name__!r}"
+                    f"a bytes-like object is required, not {type(data).__name__!r}"
                 )
 
             raw = bytes(data)
@@ -157,7 +162,7 @@ class MemoryEmitter(Emitter[T]):
     def end_task(self, instance: T) -> None:
         super().end_task(instance)
         if self._active and self._active[-1] is instance:
-            self._active.pop()
+            _ = self._active.pop()
 
     def get(
         self,
