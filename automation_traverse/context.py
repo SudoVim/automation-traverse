@@ -1,4 +1,4 @@
-from typing import IO, Any, Dict, Generic, List, Optional, Type, Union
+from typing import Any, Dict, Generic, List, Optional, Sequence, Type, Union
 
 import automation_entities.context as entities_context
 from automation_entities.context import Config, Context, Subcontext
@@ -247,10 +247,10 @@ class TraverseFile:
     """
 
     #: file objects wrapped by this class
-    fobjs: List[IO[str]]
+    fobjs: List[Any]
 
-    def __init__(self, fobjs: List[IO[str]]) -> None:
-        self.fobjs = fobjs
+    def __init__(self, fobjs: Sequence[Any]) -> None:
+        self.fobjs = list(fobjs)
 
     def __enter__(self) -> "TraverseFile":
         return self
@@ -258,14 +258,22 @@ class TraverseFile:
     def __exit__(self, *args: Any, **kwds: Any) -> None:
         self.close()
 
-    def write(self, data: str) -> int:
+    def write(self, data: Union[str, bytes]) -> int:
         """
-        Write *data* to all :attr:`fobjs`
+        Write *data* to all :attr:`fobjs`.
+
+        Text and bytes are both forwarded. Each file accepts the type that
+        matches the mode passed to :meth:`TraverseContext.log_file`.
         """
         if not self.fobjs:
             return len(data)
 
-        return min(fobj.write(data) for fobj in self.fobjs)
+        counts: List[int] = []
+        for fobj in self.fobjs:
+            count: int = fobj.write(data)
+            counts.append(count)
+
+        return min(counts)
 
     def close(self) -> None:
         """

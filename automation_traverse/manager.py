@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from typing_extensions import override
 
-from automation_traverse.runner import RunnerGraph, RunOptions
+from automation_traverse.runner import RunnerGraph, RunOptions, RunResult
 from automation_traverse.task import Task
 
 logger = logging.getLogger(__name__)
@@ -124,6 +124,7 @@ class TaskManager(RunnerGraph):
     .. automethod:: between_tasks
     .. automethod:: find_available_tasks
     .. automethod:: prune_tasks
+    .. automethod:: run
     .. automethod:: run_until_idle
     .. automethod:: start_runner
     """
@@ -150,7 +151,7 @@ class TaskManager(RunnerGraph):
     _lock: threading.Lock
     _loop: Optional[asyncio.AbstractEventLoop]
     _work: asyncio.Event
-    _inflight: Optional[asyncio.Task[bool]]
+    _inflight: Optional[asyncio.Task[RunResult]]
     _run_opts: Optional[RunOptions]
 
     def __init__(
@@ -206,7 +207,14 @@ class TaskManager(RunnerGraph):
         return opts
 
     @override
-    def run(self, opts: Optional[RunOptions] = None) -> bool:
+    def run(self, opts: Optional[RunOptions] = None) -> RunResult:
+        """
+        Run the graph and remember *opts* for :meth:`prune_tasks`.
+
+        The return value is the :class:`RunResult` from
+        :meth:`RunnerGraph.run`. ``bool`` of that result is still true
+        when the run succeeded.
+        """
         return super().run(self._remember_run_options(opts))
 
     def queue_task(self, task: Task, meta: Any = None) -> "TaskTracker":
@@ -534,7 +542,7 @@ class TaskManager(RunnerGraph):
             except Exception:
                 return
 
-    async def _wait_out_graph(self, graph: asyncio.Task[bool]) -> None:
+    async def _wait_out_graph(self, graph: asyncio.Task[RunResult]) -> None:
         """Wait until *graph* finishes, including across further cancels."""
         while not graph.done():
             try:

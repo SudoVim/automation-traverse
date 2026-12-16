@@ -10,6 +10,8 @@ Classes
 =======
 
 .. autoclass:: RunOptions
+.. autoclass:: RunResult
+.. autoclass:: TaskRun
 .. autoclass:: RunnerGraph
 .. autoclass:: RunnerNode
 .. autoclass:: StopRun

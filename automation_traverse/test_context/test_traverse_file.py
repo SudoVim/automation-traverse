@@ -51,6 +51,15 @@ class WriteTest(TraverseFileTestCase):
         cmp_file.write("some string")
         fobj.write.assert_called_once_with("some string")
 
+    def test_write_bytes(self) -> None:
+        cmp_file, fobj = self.create_with_fobj()
+        cmp_file.write(b"\x89PNG")
+        fobj.write.assert_called_once_with(b"\x89PNG")
+
+    def test_write_bytes_no_fobjs(self) -> None:
+        cmp_file = self.create_no_fobjs()
+        self.assertEqual(4, cmp_file.write(b"abcd"))
+
 
 class CloseTest(TraverseFileTestCase):
     def test_close_no_fobjs(self) -> None:

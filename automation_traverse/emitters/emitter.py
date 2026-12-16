@@ -151,7 +151,8 @@ class Emitter(Generic[T]):
         """
         Create a file object with the given *description* and file *extension*.
         This object will be used by the caller. It's up to the caller to close
-        it when done.
+        it when done. The bytes written here are discarded.
+        :class:`~automation_traverse.emitters.memory.MemoryEmitter` keeps them.
         """
         return open(os.devnull, mode)
 

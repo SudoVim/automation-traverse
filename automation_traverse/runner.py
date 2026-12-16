@@ -13,7 +13,7 @@ from typing_extensions import override
 
 from automation_traverse.emitters.emitter import Emitter
 
-from .task import RUN_CATASTROPHIC, RUN_SKIP, RUN_SUCCESS, Task
+from .task import RUN_CATASTROPHIC, RUN_SKIP, RUN_SUCCESS, Task, TaskStatus
 
 
 class RunOptions:
@@ -94,6 +94,114 @@ class FinishRun(Exception):
     """
 
 
+class TaskRun:
+    """
+    Status and error text of one task after :meth:`RunnerGraph.run`.
+
+    The values are copies from the moment the run recorded the task.
+    Changing the task afterwards leaves this record as it was.
+    :attr:`error_text` is the traceback, and it is ``None`` when the task
+    did not raise. A skip records a traceback too.
+
+    .. autoattribute:: key
+    .. autoattribute:: status
+    .. autoattribute:: error_text
+    .. autoattribute:: task
+    """
+
+    #: :meth:`RunnerNode.generate_key` for :attr:`task`
+    key: str
+
+    #: :attr:`automation_traverse.task.Task.status` when the task was recorded
+    status: Optional[TaskStatus]
+
+    #: traceback from :attr:`automation_traverse.task.Task.error_text`
+    error_text: Optional[str]
+
+    #: instance that was recorded. A later reset may clone a replacement.
+    task: Task
+
+    def __init__(
+        self,
+        key: str,
+        status: Optional[TaskStatus],
+        error_text: Optional[str],
+        task: Task,
+    ) -> None:
+        self.key = key
+        self.status = status
+        self.error_text = error_text
+        self.task = task
+
+    @override
+    def __repr__(self) -> str:
+        return (
+            f"TaskRun(key={self.key!r}, status={self.status!r}, "
+            f"error_text={self.error_text!r})"
+        )
+
+
+class RunResult:
+    """
+    Outcome of :meth:`RunnerGraph.run`.
+
+    ``bool(result)`` is :attr:`success`, so ``if graph.run()`` still means
+    the run succeeded. The result is true when every task finished with
+    :data:`~automation_traverse.task.RUN_SUCCESS` or
+    :data:`~automation_traverse.task.RUN_SKIP`.
+
+    :attr:`tasks` has one :class:`TaskRun` per task except the base
+    :class:`~automation_traverse.task.Task` node. That node is skipped
+    while the graph runs. Entries follow graph order. A node removed by
+    :meth:`RunnerGraph.clean_graph` during the run stays in the list, in
+    the order it was removed. :meth:`get` finds one by the node key.
+
+    .. autoattribute:: success
+    .. autoattribute:: tasks
+
+    .. automethod:: get
+    """
+
+    #: true when every task finished skipped or successful
+    success: bool
+
+    #: recorded tasks, base :class:`Task` excluded
+    tasks: List[TaskRun]
+
+    def __init__(self, tasks: List[TaskRun], success: bool) -> None:
+        # Copy so a later run cannot clear a result the caller already holds.
+        self.tasks = list(tasks)
+        self.success = success
+
+    def get(self, key: str, index: int = 0) -> TaskRun:
+        """
+        Return the task recorded under *key*.
+
+        *key* is :meth:`RunnerNode.generate_key`. *index* selects among
+        tasks that share a key, in :attr:`tasks` order. The first match
+        is 0.
+
+        Raises :class:`KeyError` when nothing matches.
+        """
+        found = [item for item in self.tasks if item.key == key]
+        if index < 0 or index >= len(found):
+            raise KeyError(key)
+
+        return found[index]
+
+    @override
+    def __bool__(self) -> bool:
+        return self.success
+
+    @override
+    def __repr__(self) -> str:
+        summary = ", ".join(
+            f"{item.key}={None if item.status is None else item.status.value}"
+            for item in self.tasks
+        )
+        return f"RunResult(success={self.success}, tasks=[{summary}])"
+
+
 class RunnerGraph:
     """
     Object for organizing tasks into a graph.
@@ -103,6 +211,7 @@ class RunnerGraph:
 
     .. automethod:: add_task
     .. automethod:: reset
+    .. automethod:: run
     """
 
     #: the root task
@@ -111,9 +220,16 @@ class RunnerGraph:
     #: mapping of all task nodes
     all_nodes: Dict[str, "RunnerNode"]
 
+    _task_runs: List[TaskRun]
+    _remembered_nodes: Set[int]
+    _collecting: bool
+
     def __init__(self, tasks: List[Task]) -> None:
         self.root = None
         self.all_nodes = {}
+        self._task_runs = []
+        self._remembered_nodes = set()
+        self._collecting = False
 
         for task in tasks:
             _ = self.add_task(task)
@@ -159,6 +275,12 @@ class RunnerGraph:
                 remove_nodes.append(node)
                 remove_set.add(node)
 
+        # Record before unlinking. TaskManager prunes finished nodes from
+        # inside the run, and the caller may only have this method's result.
+        if self._collecting:
+            for node in remove_nodes:
+                self._remember_task(node)
+
         for node in reversed(remove_nodes):
             key = RunnerNode.generate_key(node.task)
             if key in self.all_nodes:
@@ -181,57 +303,110 @@ class RunnerGraph:
         if self.root is not None:
             self.root.reset(recursive=True)
 
-    def run(self, opts: Optional["RunOptions"] = None) -> bool:
+    def run(self, opts: Optional["RunOptions"] = None) -> RunResult:
+        """
+        Run every node and return a :class:`RunResult`.
+
+        ``bool`` of the result is true when every task finished with
+        :data:`~automation_traverse.task.RUN_SUCCESS` or
+        :data:`~automation_traverse.task.RUN_SKIP`. That is the bool this
+        method used to return. :attr:`RunResult.tasks` carries each task's
+        status and error text, including when the caller did not keep the
+        :class:`~automation_traverse.task.Task` instances.
+        """
         opts = opts or RunOptions()
+        self._task_runs = []
+        self._remembered_nodes = set()
+        self._collecting = True
         success = True
-        if self.root is not None:
-            failure_iters: int = opts.rerun_failures or 0
-            while True:
-                try:
-                    _ = self.root.execute(opts=opts)
-                    if self.root:
-                        self.root.teardown_all(opts)
+        try:
+            if self.root is not None:
+                failure_iters: int = opts.rerun_failures or 0
+                while True:
+                    try:
+                        _ = self.root.execute(opts=opts)
+                        if self.root:
+                            self.root.teardown_all(opts)
 
-                except FinishRun:
-                    if self.root:
-                        self.root.teardown_all(opts)
+                    except FinishRun:
+                        if self.root:
+                            self.root.teardown_all(opts)
 
-                    success = False
-                    break
-
-                except StopRun:
-                    success = False
-                    break
-
-                if not self.root:
-                    break
-
-                for node in self.root:
-                    if node.task.status not in [RUN_SKIP, RUN_SUCCESS]:
                         success = False
+                        break
 
-                if opts.rerun_failures is not None and failure_iters > 0:
-                    rerun_nodes: List["RunnerNode"] = []
+                    except StopRun:
+                        success = False
+                        break
+
+                    if not self.root:
+                        break
+
                     for node in self.root:
                         if node.task.status not in [RUN_SKIP, RUN_SUCCESS]:
-                            rerun_nodes.append(node)
+                            success = False
 
-                    if rerun_nodes:
-                        success = True
-                        for node in rerun_nodes:
-                            node.reset(recursive=True)
-                            for p in list(node.reversed())[1:]:
-                                p.reset()
+                    if opts.rerun_failures is not None and failure_iters > 0:
+                        rerun_nodes: List["RunnerNode"] = []
+                        for node in self.root:
+                            if node.task.status not in [RUN_SKIP, RUN_SUCCESS]:
+                                rerun_nodes.append(node)
 
-                        failure_iters -= 1
-                        continue
+                        if rerun_nodes:
+                            success = True
+                            for node in rerun_nodes:
+                                node.reset(recursive=True)
+                                for p in list(node.reversed())[1:]:
+                                    p.reset()
 
-                if self.root.complete:
-                    break
+                            failure_iters -= 1
+                            continue
 
-            self.finalize(opts)
+                    if self.root.complete:
+                        break
 
-        return success
+                self.finalize(opts)
+
+            return self._run_result(success)
+        finally:
+            self._collecting = False
+
+    def _remember_task(self, node: "RunnerNode") -> None:
+        """
+        Record *node* once for the result of the current run.
+
+        The base :class:`Task` node is omitted. It does not run.
+        """
+        if id(node) in self._remembered_nodes:
+            return
+
+        self._remembered_nodes.add(id(node))
+        task = node.task
+        if task.__class__ is Task:
+            return
+
+        self._task_runs.append(
+            TaskRun(
+                key=RunnerNode.generate_key(task),
+                status=task.status,
+                error_text=task.error_text,
+                task=task,
+            )
+        )
+
+    def _run_result(self, success: bool) -> RunResult:
+        if self.root is not None:
+            for node in self.root:
+                self._remember_task(node)
+
+        # The loop above only sees nodes still linked when it checks.
+        # clean_graph can unlink a finished task before that, and the
+        # result still lists it. A failure there has to fail the run.
+        for item in self._task_runs:
+            if item.status not in [RUN_SKIP, RUN_SUCCESS]:
+                success = False
+
+        return RunResult(self._task_runs, success)
 
     def finalize(self, opts: Optional["RunOptions"] = None):
         opts = opts or RunOptions()
