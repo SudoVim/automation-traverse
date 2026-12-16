@@ -307,8 +307,8 @@ class RunnerNode:
         visited.add(self)
         prev = self.task
         self.task = prev.clone()
-        # Set here, not in Task.clone, so a subclass that replaces clone()
-        # still leaves a chain TaskManager can follow.
+        # clone() is overridable and may not record its source. The link
+        # has to be set here or prune cannot find the queued tracker.
         if self.task is not prev:
             self.task._cloned_from = prev  # pyright: ignore[reportPrivateUsage]
         self.run_complete = False

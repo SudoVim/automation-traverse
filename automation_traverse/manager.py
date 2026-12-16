@@ -53,6 +53,8 @@ def _raise_on_done_errors(errors: List[BaseException]) -> None:
     if len(errors) == 1:
         raise errors[0]
 
+    # 3.11+ can raise these together. 3.10 has no ExceptionGroup, so the
+    # first is raised and the rest are only logged.
     group: Any = getattr(builtins, "ExceptionGroup", None)
     if group is not None:
         raise group("on_done callbacks failed", errors)
@@ -158,6 +160,7 @@ class TaskManager(RunnerGraph):
         source: Optional[TaskSource] = None,
         idle_poll: float = 1.0,
     ) -> None:
+        # Zero would busy-loop start_runner's idle wait and starve the loop.
         if idle_poll <= 0:
             raise ValueError("idle_poll must be greater than 0")
 
@@ -248,6 +251,7 @@ class TaskManager(RunnerGraph):
         try:
             ready = iter(source())
         except Exception:
+            # Logged, not raised, so the runner can poll again.
             logger.exception("task source failed")
             return
 
@@ -257,6 +261,7 @@ class TaskManager(RunnerGraph):
             except StopIteration:
                 return
             except Exception:
+                # End this poll only. Pairs already passed to queue_task stay.
                 logger.exception("task source failed")
                 return
 
@@ -300,6 +305,9 @@ class TaskManager(RunnerGraph):
                 continue
 
             try:
+                # start_runner waits here. The timeout is what polls the
+                # source. queue_task still wakes this early. run_until_idle
+                # never reaches this wait; it returns when the graph is empty.
                 _ = await asyncio.wait_for(self._work.wait(), self.idle_poll)
             except asyncio.TimeoutError:
                 self._queue_from_source()
@@ -388,6 +396,8 @@ class TaskManager(RunnerGraph):
         with self._lock:
             tracker: Optional[TaskTracker] = None
             was_queued = False
+            # Keyed by the queued instance. After reset, that id is on an
+            # ancestor in _cloned_from, not on the instance that finished.
             for earlier in chain:
                 task_id = id(earlier)
                 if tracker is None:
@@ -400,6 +410,7 @@ class TaskManager(RunnerGraph):
 
             if tracker is not None:
                 _ = self.trackers.pop(tracker.task_uuid, None)
+                # Callers and on_done should see the instance that finished.
                 tracker.task = task
 
         return tracker, was_queued, chain
@@ -414,9 +425,13 @@ class TaskManager(RunnerGraph):
         with self._lock:
             removed = self.trackers.pop(tracker.task_uuid, None)
             if removed is None:
+                # Already dropped before the callback. A re-queue of this
+                # task stored a new tracker; leave that one in the maps.
                 return
 
             if self._trackers_by_task.get(id(tracker.task)) is tracker:
+                # Pop only our submission. A different tracker means the
+                # callback re-queued this same task object.
                 _ = self._trackers_by_task.pop(id(tracker.task), None)
 
     def _notify_finished(self, finished: List["TaskTracker"]) -> None:
@@ -438,6 +453,8 @@ class TaskManager(RunnerGraph):
             try:
                 self.on_done(tracker)
             except Exception as exc:
+                # Record it and continue. A later callback in this prune
+                # still has to run; the errors are raised after the loop.
                 errors.append(exc)
             finally:
                 self._forget_tracker(tracker)
@@ -483,6 +500,8 @@ class TaskManager(RunnerGraph):
         emitters = self._run_opts.emitters if self._run_opts is not None else None
         finished: List["TaskTracker"] = []
         for node in self.clean_graph():
+            # Drop the tracker before on_done. A raise then cannot skip
+            # cleanup, and every submission in this batch is already gone.
             tracker, was_queued, chain = self._detach_submission(node.task)
             if tracker is not None:
                 tracker._set_done()  # pyright: ignore[reportPrivateUsage]
@@ -601,6 +620,8 @@ class TaskManager(RunnerGraph):
             self.prune_tasks()
             self.find_available_tasks()
             if self.root is None:
+                # Idle polling lives in start_runner. This returns instead
+                # of waiting on the source.
                 return
 
             await self._run_graph(opts)
