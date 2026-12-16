@@ -26,6 +26,7 @@ class RunOptions:
     .. autoattribute:: config_filepath
     .. autoattribute:: emitters
     .. autoattribute:: debug
+    .. autoattribute:: gather_debug
     .. autoattribute:: failfast
     .. autoattribute:: rerun_failures
     .. autoattribute:: between_tasks
@@ -40,8 +41,15 @@ class RunOptions:
     #: optional ``list`` of :class:`Emitter`\s for logging information
     emitters: Optional[List[Emitter[Task]]]
 
-    #: whether or not to print debug information
+    #: drop into pdb on failure. This does not collect
+    #: :class:`~automation_traverse.task.gather_debug` evidence.
     debug: bool
+
+    #: run :class:`~automation_traverse.task.gather_debug` methods when
+    #: setup or run sets a status. Defaults to true and does not enter
+    #: pdb. When this and :attr:`debug` are both set, those methods run
+    #: before ``pdb.post_mortem``.
+    gather_debug: bool
 
     #: whether to fail the run immediately if one of the tasks fails
     failfast: bool
@@ -59,6 +67,7 @@ class RunOptions:
         config_filepath: Optional[str] = None,
         emitters: Optional[List[Emitter[Task]]] = None,
         debug: bool = False,
+        gather_debug: bool = True,
         failfast: bool = False,
         rerun_failures: Optional[int] = None,
         between_tasks: Optional[Callable[[], None]] = None,
@@ -67,6 +76,7 @@ class RunOptions:
         self.config_filepath = config_filepath
         self.emitters = emitters
         self.debug = debug
+        self.gather_debug = gather_debug
         self.failfast = failfast
         self.rerun_failures = rerun_failures
         self.between_tasks = between_tasks
@@ -494,7 +504,7 @@ class RunnerNode:
                 emitter.start_task(self.task)
 
             self.task.patch_attrs(self.run_attrs)
-            self.task.execute_run(debug=opts.debug)
+            self.task.execute_run(debug=opts.debug, gather_debug=opts.gather_debug)
 
         self.update_status(opts)
         patch_dict(

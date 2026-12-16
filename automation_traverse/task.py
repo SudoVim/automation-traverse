@@ -61,6 +61,10 @@ class gather_debug:
     descriptor/decorator used to denote a method that is necessary to run
     before teardown in the event the run fails
 
+    :meth:`Task.execute_run` calls these methods when ``gather_debug`` is
+    set. That option does not enter pdb. ``debug=True`` drops into the
+    debugger, and when both are set these methods run first.
+
     .. autoattribute:: fcn
     """
 
@@ -420,9 +424,15 @@ class Task(metaclass=TaskMeta):
 
             self.__setattr__(name, attr)
 
-    def execute_run(self, debug: bool = False) -> None:
+    def execute_run(self, debug: bool = False, gather_debug: bool = True) -> None:
         """
         execute the task's setup and run only
+
+        *gather_debug* runs :class:`gather_debug` methods when setup or run
+        sets a status, and does not enter the debugger. It defaults to
+        true. *debug* drops into pdb on failure. When both are set, the
+        gather methods run before ``pdb.post_mortem``, so a blocked
+        debugger does not skip collection.
         """
         self.start_time = datetime.datetime.now()
         try:
@@ -443,40 +453,58 @@ class Task(metaclass=TaskMeta):
             self.error = err
             self.error_text = traceback.format_exc()
             self.context.log_skip(self.error_text)
+            if gather_debug:
+                self._run_gather_debug(debug)
 
         except AssertionError as err:
             self.status = RUN_FAIL
             self.error = err
             self.error_text = traceback.format_exc()
             self.context.log_fail(self.error_text)
-
-            if debug:
-                pdb.post_mortem()
+            self._collect_failure_debug(debug, gather_debug)
 
         except Exception as err:
             self.status = RUN_ERROR
             self.error = err
             self.error_text = traceback.format_exc()
             self.context.log_error(self.error_text)
+            self._collect_failure_debug(debug, gather_debug)
 
+        self.time_taken += datetime.datetime.now() - self.start_time
+
+    def _run_gather_debug(self, debug: bool) -> None:
+        """
+        Run :class:`gather_debug` methods. A failure there is logged.
+        """
+        if not self.DEBUG_FCNS or self.status is None:
+            return
+
+        try:
+            for fcn in self.DEBUG_FCNS:
+                with self.context.subcontext(
+                    f"gather_debug {self} {fcn.fcn.__qualname__}",
+                    log_level=LogLevel.PROCEDURE,
+                ):
+                    fcn(self)
+
+        except Exception:
+            self.context.log_error(traceback.format_exc())
             if debug:
                 pdb.post_mortem()
 
-        if self.DEBUG_FCNS and self.status is not None:
-            try:
-                for fcn in self.DEBUG_FCNS:
-                    with self.context.subcontext(
-                        f"gather_debug {self} {fcn.fcn.__qualname__}",
-                        log_level=LogLevel.PROCEDURE,
-                    ):
-                        fcn(self)
+    def _collect_failure_debug(self, debug: bool, gather_debug: bool) -> None:
+        """
+        Collect :class:`gather_debug` evidence, then enter pdb when
+        *debug* is set.
 
-            except Exception as err:
-                self.context.log_error(traceback.format_exc())
-                if debug:
-                    pdb.post_mortem()
+        Gather runs first so a blocked debugger does not skip collection.
+        Called while the failure is still being handled.
+        """
+        if gather_debug:
+            self._run_gather_debug(debug)
 
-        self.time_taken += datetime.datetime.now() - self.start_time
+        if debug:
+            pdb.post_mortem()
 
     def execute_teardown(self, debug: bool = False) -> None:
         """
@@ -505,12 +533,17 @@ class Task(metaclass=TaskMeta):
         self.context.log_procedure(f"finished {self} - {self.status.value}")
         self.time_taken += datetime.datetime.now() - start_time
 
-    def execute(self, debug: bool = False) -> Optional[TaskStatus]:
+    def execute(
+        self, debug: bool = False, gather_debug: bool = True
+    ) -> Optional[TaskStatus]:
         """
-        Execute the test. If *debug* is set, drop into pdb post-mortem shell
-        on failure.
+        Execute the test. If *debug* is set, drop into the pdb post-mortem
+        shell on failure. If *gather_debug* is set, run
+        :class:`gather_debug` methods when setup or run sets a status,
+        without entering the debugger. When both are set, those methods
+        run before ``pdb.post_mortem``.
         """
-        self.execute_run(debug=debug)
+        self.execute_run(debug=debug, gather_debug=gather_debug)
         self.execute_teardown(debug=debug)
         return self.status
 
