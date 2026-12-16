@@ -13,6 +13,10 @@ The main workflow is:
 2. Put runnable tasks into a :class:`runner.RunnerGraph`.
 3. Attach one or more :class:`emitters.Emitter` implementations via
    :class:`runner.RunOptions` and call :meth:`runner.RunnerGraph.run`.
+   The call returns a :class:`runner.RunResult`. The result is true when
+   the run succeeded, and each task's status and error text are on it.
+   :class:`emitters.memory.MemoryEmitter` keeps the bytes written with
+   ``log_file`` so they can be read after the call returns.
 4. For a batch of tasks, submit them with :meth:`manager.TaskManager.queue_task`
    and await :meth:`manager.TaskManager.run_until_idle`. A process that stays
    up uses :meth:`manager.TaskManager.start_runner`. A non-blocking source can

@@ -15,3 +15,4 @@ and decide how to present them (terminal, file, etc).
     emitter
     simple_log
     terminal
+    memory
