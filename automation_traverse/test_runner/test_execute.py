@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 from ..emitters.emitter import Emitter
 from ..runner import FinishRun, RunnerGraph, RunOptions, StopRun
-from ..task import RUN_CATASTROPHIC, RUN_FAIL, RUN_SKIP, Task
+from ..task import RUN_CATASTROPHIC, RUN_FAIL, RUN_SKIP, Task, gather_debug
 from .common import (
     CatastrophicTask,
     ChildTask,
@@ -22,6 +22,8 @@ class TestRunOptions(unittest.TestCase):
         self.assertEqual([emitter], opts.emitters)
         self.assertTrue(opts.failfast)
         self.assertFalse(opts.debug)
+        self.assertTrue(opts.gather_debug)
+        self.assertFalse(RunOptions(gather_debug=False).gather_debug)
         self.assertIsNone(opts.config_filepath)
 
 
@@ -130,6 +132,43 @@ class TestSkipChildrenOnFailure(unittest.TestCase):
         dep = next(n for n in graph.all_nodes.values() if isinstance(n.task, Dependent))
         self.assertTrue(dep.complete)
         self.assertEqual(RUN_FAIL, dep.task.status)
+
+
+class TestGatherDebugOption(unittest.TestCase):
+    class Gathering(Task):
+        DISCOVER = True
+        calls: List[str]
+
+        def __init__(self, args=None) -> None:
+            super().__init__(args)
+            self.calls = []
+
+        def run(self) -> None:
+            raise AssertionError("fail")
+
+        @gather_debug
+        def gather(self) -> None:
+            self.calls.append("gather")
+
+    def test_graph_gathers_by_default(self) -> None:
+        task = self.Gathering()
+        graph = RunnerGraph([task])
+        self.assertFalse(graph.run())
+        node = next(
+            n for n in graph.all_nodes.values() if isinstance(n.task, self.Gathering)
+        )
+        self.assertIs(node.task, task)
+        self.assertEqual(["gather"], task.calls)
+
+    def test_graph_skips_gather_when_disabled(self) -> None:
+        task = self.Gathering()
+        graph = RunnerGraph([task])
+        self.assertFalse(graph.run(RunOptions(gather_debug=False)))
+        node = next(
+            n for n in graph.all_nodes.values() if isinstance(n.task, self.Gathering)
+        )
+        self.assertIs(node.task, task)
+        self.assertEqual([], task.calls)
 
 
 class TestFailfast(unittest.TestCase):

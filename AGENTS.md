@@ -44,7 +44,10 @@ Guidance for coding agents working in this repository.
    a caller selects by name (`include_on_demand=True`).
 3. Declare `ARGUMENTS`, `CONFIG_DEFAULTS`, `PRESENTED_ATTRS` as needed.
 4. Implement `setup` and/or `run`. Register cleanups with `add_teardown`.
-5. Mark debug collectors with `@gather_debug` (run after failed setup/run).
+5. Mark debug collectors with `@gather_debug`. They run after setup or run
+   sets a status when `gather_debug` is set (the default) and do not enter
+   pdb. `debug=True` drops into the debugger. When both are set, collectors
+   run before `pdb.post_mortem`.
 
 ## How to add an emitter
 
