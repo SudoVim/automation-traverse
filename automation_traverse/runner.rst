@@ -12,6 +12,7 @@ Classes
 .. autoclass:: RunOptions
 .. autoclass:: RunResult
 .. autoclass:: TaskRun
+.. autoclass:: LiveTask
 .. autoclass:: RunnerGraph
 .. autoclass:: RunnerNode
 .. autoclass:: StopRun

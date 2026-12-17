@@ -18,6 +18,9 @@ Guidance for coding agents working in this repository.
   written in.
 - **Runlevels / teardown**: a node’s runlevel stays up until teardown. When
   switching branches, `teardown_outstanding` tears down unrelated ancestors.
+- **through_setup**: `RunnerGraph.through_setup` runs parents, then the node's
+  setup, and returns a `LiveTask`. `run` has not started. Closing it tears the
+  node and its parents down. `between_tasks` stays a zero-argument hook.
 - **Status** (`Task.status`): `RUN_SKIP`, `RUN_SUCCESS`, `RUN_FAIL`,
   `RUN_ERROR`, `RUN_CATASTROPHIC` (aliases of `LogLevel` values).
 
