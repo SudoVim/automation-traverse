@@ -50,7 +50,11 @@ Guidance for coding agents working in this repository.
 5. Mark debug collectors with `@gather_debug`. They run after setup or run
    sets a status when `gather_debug` is set (the default) and do not enter
    pdb. `debug=True` drops into the debugger. When both are set, collectors
-   run before `pdb.post_mortem`.
+   run before `pdb.post_mortem`. `Task.checkpoint(name)` runs those collectors
+   during `run`, while the current state is still current, and appends `name`
+   to `Task.trace`. Pass a browser to screenshot the page, and `events=True`
+   to store `recorded_events()` on that trace entry. A checkpoint does not
+   enter pdb.
 
 ## How to add an emitter
 

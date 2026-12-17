@@ -20,6 +20,10 @@ The main workflow is:
    :meth:`runner.RunnerGraph.through_setup` runs one task through setup,
    including its parents, and hands back the live task before ``run``.
    Closing that task tears it and those parents down.
+   :meth:`task.Task.checkpoint` records a trace entry and runs
+   ``gather_debug`` methods while the run is still on that state.
+   ``debug=True`` still means the debugger and stays separate from that
+   collection.
 4. For a batch of tasks, submit them with :meth:`manager.TaskManager.queue_task`
    and await :meth:`manager.TaskManager.run_until_idle`. A process that stays
    up uses :meth:`manager.TaskManager.start_runner`. A non-blocking source can
