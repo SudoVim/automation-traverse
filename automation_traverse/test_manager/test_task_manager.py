@@ -993,8 +993,8 @@ class TestRunUntilIdle(unittest.TestCase):
         self.assertIs(browser.context, browser.opened_on)
         self.assertIs(milk.task.browser, browser)
         self.assertIs(eggs.task.browser, browser)
-        self.assertIs(milk.task.context.shared_context, browser.opened_on)
-        self.assertIs(eggs.task.context.shared_context, browser.opened_on)
+        self.assertIs(milk.task.context.log_target, browser.opened_on)
+        self.assertIs(eggs.task.context.log_target, browser.opened_on)
         self.assertIs(milk.task.context.emitters, browser.opened_on.emitters)
         self.assertIsNot(milk.task.context.config, browser.opened_on.config)
         self.assertIsNot(milk.task.context.config, eggs.task.context.config)
@@ -1049,11 +1049,9 @@ class TestRunUntilIdle(unittest.TestCase):
         self.assertIsNot(first.task.browser, second.task.browser)
         self.assertIs(first.task.browser.context, first.task.browser.opened_on)
         self.assertIs(second.task.browser.context, second.task.browser.opened_on)
-        self.assertIs(first.task.context.shared_context, first.task.browser.opened_on)
-        self.assertIs(second.task.context.shared_context, second.task.browser.opened_on)
-        self.assertIsNot(
-            first.task.context.shared_context, second.task.context.shared_context
-        )
+        self.assertIs(first.task.context.log_target, first.task.browser.opened_on)
+        self.assertIs(second.task.context.log_target, second.task.browser.opened_on)
+        self.assertIsNot(first.task.context.log_target, second.task.context.log_target)
         self.assertIsNot(first.task.context, second.task.context)
 
     def test_chains_caller_between_tasks_on_a_copy(self) -> None:

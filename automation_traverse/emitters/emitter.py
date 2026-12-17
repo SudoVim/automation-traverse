@@ -78,6 +78,11 @@ class Emitter(Generic[T]):
     #: Context level starting from 0
     context_level: int
 
+    #: When true, a binary ``log_file`` mode (``"wb"``, ``"ab"``, ``"xb"``)
+    #: is delivered to this emitter. Page screenshots need this. The file
+    #: returned from :meth:`log_file` has to accept ``bytes``.
+    supports_binary: bool = False
+
     def __init__(self):
         self.context_level = 0
         self.tasks = collections.OrderedDict()
@@ -153,6 +158,10 @@ class Emitter(Generic[T]):
         This object will be used by the caller. It's up to the caller to close
         it when done. The bytes written here are discarded.
         :class:`~automation_traverse.emitters.memory.MemoryEmitter` keeps them.
+
+        *mode* ``"w"`` (the default) is text. A mode that contains ``b`` is
+        binary. Binary modes are offered only when :attr:`supports_binary`
+        is true.
         """
         return open(os.devnull, mode)
 

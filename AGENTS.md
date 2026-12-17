@@ -9,10 +9,10 @@ Guidance for coding agents working in this repository.
   direct base class a **parent** (`Task.PARENTS` via `TaskMeta`). Parents run
   before children.
 - **PRESENTED_ATTRS**: attribute names produced in parent `setup` and copied to
-  children through `RunnerNode.run_attrs` / `Task.patch_attrs`. A child logs
-  through that parent's context and keeps its own config. A presented entity
-  stays on the context that created it, so config read through that entity
-  is the parent's.
+  children through `RunnerNode.run_attrs` / `Task.patch_attrs`. A child is a
+  `Context.fork` of that parent: it logs on the parent's `log_target` and
+  keeps its own config. A presented entity stays on the context that created
+  it, so config read through that entity is the parent's.
 - **Node identity**: `RunnerNode.generate_key` sorts argument names. The same
   class and argument values share one parent whatever order the keys were
   written in.
@@ -54,6 +54,8 @@ Guidance for coding agents working in this repository.
 1. Subclass `Emitter` (or `SimpleLogEmitter` and implement `emit`).
 2. Override hooks: `start_task`, `end_task`, `log_message`, `log_file`,
    `log_response`, `finalize`, `subcontext` / `pop_subcontext`.
+   Set `supports_binary = True` and return a binary file from `log_file`
+   when the emitter stores bytes, such as a page screenshot.
 3. Pass instances via `RunOptions.emitters`.
 4. Add tests under `automation_traverse/emitters/test_*.py`.
 
@@ -66,8 +68,11 @@ Guidance for coding agents working in this repository.
 
 ## Dependency: automation-entities
 
-Uses `Context`, `Config`, `Subcontext`, `Entity`, and `patch_dict` from
-`automation-entities`. Traverse extends Context with multi-emitter fan-out.
+Uses `Context`, `Config`, `Subcontext`, `Entity`, `Context.fork`,
+`Context.log_target`, and `patch_dict` from `automation-entities` >=1.3.0.
+Emitters are context listeners on `TraverseContext`. `MemoryEmitter` sets
+`supports_binary` so a page screenshot written with `log_file(..., "wb")`
+is retained.
 
 ## Caveats
 

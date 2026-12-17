@@ -23,10 +23,11 @@ The main workflow is:
    supply those submissions. See :ref:`automation_traverse-manager`.
 
 Parent classes listed by :class:`task.TaskMeta` become graph parents. Children
-that pass the same parent arguments share one parent node. Each child logs
-through that parent's context and keeps its own config. A presented entity
-stays on the context that created it, so config read through that entity is
-the parent's, not the child's. The base :class:`task.Task` node is skipped
+that pass the same parent arguments share one parent node. Each child is a
+fork of that parent's context: the log target is shared, and the child keeps
+its own config. A presented entity stays on the context that created it, so
+config read through that entity is the parent's, not the child's. The base
+:class:`task.Task` node is skipped
 during execution to avoid empty log spam.
 Discovery via :func:`discover.walk_tasks` yields classes with
 ``DISCOVER = True``. Pass ``include_on_demand=True`` to also yield classes
