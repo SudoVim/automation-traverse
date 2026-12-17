@@ -1,9 +1,11 @@
-from typing import Any
-from unittest.mock import MagicMock, call, create_autospec
+from typing import Any, List
+from unittest.mock import MagicMock, create_autospec
 
 from automation_entities.context import LogLevel as ContextLogLevel
 
+from ...context import TraverseContext
 from ...emitters import Emitter, LogLevel
+from ...emitters.memory import MemoryEmitter
 from .common import ContextTestCase
 
 
@@ -54,16 +56,48 @@ class TestLogFanout(ContextTestCase):
     def test_log_file(self) -> None:
         fobj_a = MagicMock()
         fobj_b = MagicMock()
+        fobj_a.write.return_value = 2
+        fobj_b.write.return_value = 2
         self.emitter_a.log_file.return_value = fobj_a
         self.emitter_b.log_file.return_value = fobj_b
 
         result = self.context.log_file("desc", ".txt", "w")
         self.emitter_a.log_file.assert_called_once_with("desc", ".txt", "w")
         self.emitter_b.log_file.assert_called_once_with("desc", ".txt", "w")
-        self.assertEqual([fobj_a, fobj_b], result.fobjs)
+        _ = result.write("hi")
+        fobj_a.write.assert_called_once_with("hi")
+        fobj_b.write.assert_called_once_with("hi")
 
     def test_subcontext_logs_message(self) -> None:
         with self.context.subcontext("enter", log_level=LogLevel.PROCEDURE):
             pass
 
-        self.emitter_a.log_message.assert_has_calls([call(LogLevel.PROCEDURE, "enter")])
+        self.emitter_a.log_message.assert_called_once_with(LogLevel.PROCEDURE, "enter")
+        self.emitter_a.subcontext.assert_called_once_with()
+        self.emitter_a.pop_subcontext.assert_called_once_with(0)
+
+    def test_binary_log_file_skips_a_text_emitter(self) -> None:
+        class TextOnly(Emitter[Any]):
+            modes: List[str]
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.modes = []
+
+            def log_file(  # type: ignore[override]
+                self, description: str, extension: str, mode: str = "w"
+            ) -> Any:
+                self.modes.append(mode)
+                return super().log_file(description, extension, mode)
+
+        text = TextOnly()
+        memory: MemoryEmitter[Any] = MemoryEmitter()
+        context_emitters = TraverseContext()
+        context_emitters.add_emitter(text)
+        context_emitters.add_emitter(memory)
+
+        with context_emitters.log_file("shot", "png", "wb") as handle:
+            _ = handle.write(b"\x89PNG")
+
+        self.assertEqual([], text.modes)
+        self.assertEqual(b"\x89PNG", memory.get("shot", "png"))

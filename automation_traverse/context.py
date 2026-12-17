@@ -1,7 +1,7 @@
-from typing import Any, Dict, Generic, List, Optional, Sequence, Type, Union
+from typing import Any, Dict, Generic, List, Optional, Sequence, Type, Union, cast
 
 import automation_entities.context as entities_context
-from automation_entities.context import Config, Context, Subcontext
+from automation_entities.context import Config, Context, ContextListener, Subcontext
 from typing_extensions import override
 
 from .emitters import Emitter, LogLevel, T
@@ -10,13 +10,72 @@ from .emitters import Emitter, LogLevel, T
 _Level = Union[entities_context.LogLevel, LogLevel, str]
 
 
-class TraverseContext(Context, Generic[T]):
-    """
-    :class:`automation_entities.context.Context` that supports multiple
-    :class:`Emitter` s.
+class _EmitterListener(ContextListener):
+    """Deliver one context event to one :class:`Emitter`.
+
+    The context prints nothing of its own. This listener is the trail.
     """
 
-    emitters: List[Emitter[T]]
+    _emitter: Emitter[Any]
+    supports_binary: bool
+
+    def __init__(self, emitter: Emitter[Any]) -> None:
+        self._emitter = emitter
+        # ``is True`` so a mock emitter, which invents attributes, stays text.
+        self.supports_binary = getattr(emitter, "supports_binary", False) is True
+
+    @override
+    def log_message(self, level: entities_context.LogLevel, message: str) -> None:
+        self._emitter.log_message(LogLevel(level.value), message)
+
+    @override
+    def enter_span(self, level: entities_context.LogLevel, message: str) -> None:
+        _ = (level, message)
+        self._emitter.subcontext()
+
+    @override
+    def exit_span(self, depth: int) -> None:
+        self._emitter.pop_subcontext(depth)
+
+    @override
+    def open_file(self, description: str, extension: str, mode: str) -> Any:
+        return self._emitter.log_file(description, extension, mode)
+
+
+def _as_context_level(
+    level: Optional[_Level],
+) -> Optional[Union[entities_context.LogLevel, str]]:
+    """Map a traverse or entities level onto the value :class:`Context` accepts."""
+    if level is None:
+        return None
+    if isinstance(level, entities_context.LogLevel):
+        return level
+    if isinstance(level, LogLevel):
+        return level.value
+    return level
+
+
+class TraverseContext(Context, Generic[T]):
+    """
+    :class:`automation_entities.context.Context` that fans out to emitters.
+
+    Each :meth:`add_emitter` registers the emitter as a
+    :class:`automation_entities.context.ContextListener` on this trail.
+    :meth:`log`, :meth:`subcontext`, and :meth:`log_file` are the base
+    methods, so a :meth:`~automation_entities.context.Context.fork` shares
+    the listeners and the span stack. :attr:`log_target` is that shared
+    context.
+
+    The base writer does not print. Emitters print the trail, which keeps
+    a terminal emitter from recording each line twice.
+
+    Binary :meth:`log_file` modes are offered only to emitters with
+    :attr:`~automation_traverse.emitters.emitter.Emitter.supports_binary`
+    set true. :class:`~automation_traverse.emitters.memory.MemoryEmitter`
+    keeps those bytes, including a page screenshot.
+    """
+
+    _emitters: List[Emitter[T]]
 
     def __init__(
         self,
@@ -28,45 +87,64 @@ class TraverseContext(Context, Generic[T]):
         super().__init__(  # pyright: ignore[reportUnknownMemberType]
             config_defaults, subcontext_class
         )
+        self._emitters = []
 
-        self.emitters = []
+    def _emitter_owner(self) -> "TraverseContext[T]":
+        """Context that owns the emitter list for this trail."""
+        owner = self.log_target
+        if isinstance(owner, TraverseContext):
+            return cast("TraverseContext[T]", owner)
+        return self
+
+    @property
+    def emitters(self) -> List[Emitter[T]]:
+        """
+        Emitters registered on this trail.
+
+        A fork reads and writes the log target's list, so adding an emitter
+        to either object delivers each event once.
+        """
+        return self._emitter_owner()._emitters
+
+    @emitters.setter
+    def emitters(self, value: List[Emitter[T]]) -> None:
+        self._emitter_owner()._replace_emitters(list(value))
+
+    def _replace_emitters(self, emitters: List[Emitter[T]]) -> None:
+        kept: List[ContextListener] = []
+        for listener in self._listeners:
+            if isinstance(listener, _EmitterListener):
+                continue
+            kept.append(listener)
+        self._listeners[:] = kept
+        self._emitters = []
+        for emitter in emitters:
+            self.add_emitter(emitter)
 
     def add_emitter(self, emitter: Emitter[T]) -> None:
         """
         Add the given *emitter* to the :attr:`emitters` list.
 
         An emitter already in the list is left where it is, so sharing this
-        context logs each event once.
+        context logs each event once. The emitter is a listener on the
+        log target.
         """
-        if emitter not in self.emitters:
-            self.emitters.append(emitter)
+        owner = self._emitter_owner()
+        if emitter in owner._emitters:
+            return
+
+        owner._emitters.append(emitter)
+        owner.add_listener(_EmitterListener(emitter))
 
     @override
-    def subcontext(
-        self,
-        message: str,
-        log_level: Optional[_Level] = None,
-        *,
-        level: Optional[_Level] = None,
-    ) -> "TraverseSubcontext[T]":
+    def _write_line(self, message: str) -> None:
         """
-        subcontext implementation that creates a :class:`TraverseSubcontext`
-        subcontext rather than the original.
+        Leave the indented line to the emitters.
 
-        *log_level* and *level* are forwarded to the emitters. *level* wins
-        when both are set. The default is info.
+        The base writer would print it as well, and a terminal emitter
+        would then record the line twice.
         """
-        for emitter in self.emitters:
-            emitter.log_message(_emitter_level(level, log_level), message)
-
-        return TraverseSubcontext(self, self)
-
-    def pop_subcontext(self, context_level: int) -> None:
-        """
-        Pop all emitters back to the given *context_level*.
-        """
-        for emitter in self.emitters:
-            emitter.pop_subcontext(context_level)
+        _ = message
 
     @override
     def log(
@@ -78,24 +156,37 @@ class TraverseContext(Context, Generic[T]):
         Log the given *message*.
 
         *level* defaults to info and is forwarded to the emitters.
+        A fork logs on its log target.
         """
-        if level is None:
-            self.log_info(message)
-            return
-
-        self.log_message(_emitter_level(level), message)
+        super().log(message, _as_context_level(level))
 
     @override
-    def log_file(  # pyright: ignore[reportIncompatibleMethodOverride]
-        self, description: str, extension: str, mode: str = "w"
-    ) -> "TraverseFile":
+    def subcontext(
+        self,
+        message: str,
+        log_level: Optional[_Level] = None,
+        *,
+        level: Optional[_Level] = None,
+    ) -> Subcontext:
         """
-        Log the given *description* and create a file of the given *extension*
-        and *mode*.
+        Open a subcontext and fan the header out to the emitters.
+
+        *log_level* and *level* are forwarded to the emitters. *level* wins
+        when both are set. The default is info. A fork opens the block on
+        the log target, so the depth stays one stack.
         """
-        return TraverseFile(
-            [e.log_file(description, extension, mode) for e in self.emitters],
+        return super().subcontext(
+            message,
+            None if log_level is None else _as_context_level(log_level),
+            level=None if level is None else _as_context_level(level),
         )
+
+    def pop_subcontext(self, context_level: int) -> None:
+        """
+        Pop all emitters back to the given *context_level*.
+        """
+        for emitter in self.emitters:
+            emitter.pop_subcontext(context_level)
 
     def log_message(self, log_level: LogLevel, message: str) -> None:
         """
@@ -103,8 +194,7 @@ class TraverseContext(Context, Generic[T]):
         emitters. For more information on *log_level*, see
         :meth:`emitters.Emitter.log_message`.
         """
-        for emitter in self.emitters:
-            emitter.log_message(log_level, message)
+        self.log(message, level=log_level)
 
     def log_debug(self, message: str) -> None:
         """
@@ -166,53 +256,41 @@ class SharedLogContext(TraverseContext[T]):
     """
     Context that logs through another context and keeps its own config.
 
+    Prefer :meth:`TraverseContext.fork` for a child task.
+    :meth:`automation_traverse.task.Task.use_context` forks, and the fork's
+    :attr:`~automation_entities.context.Context.log_target` is the parent.
+    This class remains for a caller that already holds the config object.
+
     .. autoattribute:: shared_context
 
-    :attr:`emitters` is :attr:`shared_context`'s list, and subcontexts open
-    on :attr:`shared_context`, so log nesting stays on that context.
-    :attr:`automation_entities.context.Context.config` is a separate copy.
-    Presented entities stay on :attr:`shared_context`, so config read
-    through one of them is that context's config, not this copy.
+    :attr:`emitters` is the log target's list, and subcontexts open on that
+    target, so log nesting stays on one trail.
+    :attr:`automation_entities.context.Context.config` is the object passed
+    in. :meth:`set_config_file` reads and does not write; call
+    :meth:`automation_entities.context.Config.persist` to write.
     """
 
-    #: context that owns emitters, subcontexts, and presented entities
+    #: context the caller named. The log target may be that context's target.
     shared_context: "TraverseContext[T]"
 
     config: Config
-
-    emitters: List[Emitter[T]]
+    _span_owner: Context
 
     def __init__(self, shared_context: "TraverseContext[T]", config: Config) -> None:
         super().__init__()  # pyright: ignore[reportUnknownMemberType]
         self.shared_context = shared_context
+        self._span_owner = shared_context.log_target
         self.config = config
-        self.emitters = shared_context.emitters
-
-    @override
-    def subcontext(
-        self,
-        message: str,
-        log_level: Optional[_Level] = None,
-        *,
-        level: Optional[_Level] = None,
-    ) -> "TraverseSubcontext[T]":
-        """
-        Open a subcontext on :attr:`shared_context`.
-        """
-        return self.shared_context.subcontext(message, log_level, level=level)
-
-    @override
-    def pop_subcontext(self, context_level: int) -> None:
-        """
-        Pop :attr:`shared_context` back to *context_level*.
-        """
-        self.shared_context.pop_subcontext(context_level)
 
 
 class TraverseSubcontext(Subcontext, Generic[T]):
     """
     :class:`automation_entities.context.Subcontext` that supports multiple
     :class:`automation_traverse.emitters.Emitter` s.
+
+    :meth:`TraverseContext.subcontext` returns the base subcontext. The
+    listener hooks move emitter depth. This class remains for a caller
+    that builds a subcontext directly.
     """
 
     tranverse_context: "TraverseContext[T]"
@@ -242,6 +320,10 @@ class TraverseFile:
     """
     File-like object that multiplexes multiple file-like objects into one
     object.
+
+    :meth:`TraverseContext.log_file` returns the listener file from
+    :meth:`automation_entities.context.Context.log_file`. This class remains
+    for a caller that already has the file objects.
 
     .. autoattribute:: fobjs
     """
@@ -281,21 +363,3 @@ class TraverseFile:
         """
         for fobj in self.fobjs:
             fobj.close()
-
-
-def _emitter_level(
-    level: Optional[_Level], fallback: Optional[_Level] = None
-) -> LogLevel:
-    """Map a context log level onto an emitter level.
-
-    *level* wins over *fallback*. A missing level is info.
-    """
-    chosen = fallback if level is None else level
-    if chosen is None:
-        return LogLevel.INFO
-    if isinstance(chosen, LogLevel):
-        return chosen
-    if isinstance(chosen, str):
-        return LogLevel(chosen)
-
-    return LogLevel(chosen.value)

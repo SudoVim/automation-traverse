@@ -3,7 +3,7 @@ from typing import List
 from unittest.mock import MagicMock
 
 from ..emitters.emitter import Emitter
-from ..runner import FinishRun, RunnerGraph, RunOptions, StopRun
+from ..runner import FinishRun, RunnerGraph, RunnerNode, RunOptions, StopRun
 from ..task import RUN_CATASTROPHIC, RUN_FAIL, RUN_SKIP, Task, gather_debug
 from .common import (
     CatastrophicTask,
@@ -63,6 +63,58 @@ class TestSeparateParentContexts(unittest.TestCase):
         self.assertIs(task.left_obj.context, task.left_obj.opened_on)
         self.assertIs(task.right_obj.context, task.right_obj.opened_on)
         self.assertIsNot(task.left_obj.opened_on, task.right_obj.opened_on)
+
+
+class TestForkedParentsShareALogTarget(unittest.TestCase):
+    def test_child_logs_on_the_common_target(self) -> None:
+        class Root(Task):
+            DISCOVER = False
+            ARGUMENTS = {"group": ""}
+
+            def setup(self) -> None:
+                self.root_context = self.context
+
+        class Left(Root):
+            DISCOVER = False
+            ARGUMENTS = {"group": "", "side": ""}
+            CONFIG_DEFAULTS = {"side": "left"}
+
+            def setup(self) -> None:
+                self.left_context = self.context
+
+        class Right(Root):
+            DISCOVER = False
+            ARGUMENTS = {"group": "", "side": ""}
+            CONFIG_DEFAULTS = {"side": "right"}
+
+            def setup(self) -> None:
+                self.right_context = self.context
+
+        class Child(Left, Right):
+            DISCOVER = True
+            ARGUMENTS = {"group": "", "side": "", "name": ""}
+
+            def run(self) -> None:
+                self.seen_target = self.context.log_target
+                self.seen_side = self.context.config.get("side")
+
+        child = Child({"group": "g", "side": "child", "name": "c"})
+        graph = RunnerGraph([child])
+        self.assertTrue(graph.run())
+
+        root = graph.all_nodes[RunnerNode.generate_key(Root({"group": "g"}))].task
+        left = graph.all_nodes[
+            RunnerNode.generate_key(Left({"group": "g", "side": "child"}))
+        ].task
+        right = graph.all_nodes[
+            RunnerNode.generate_key(Right({"group": "g", "side": "child"}))
+        ].task
+
+        self.assertIs(child.seen_target, root.root_context)
+        self.assertIs(left.left_context.log_target, root.root_context)
+        self.assertIs(right.right_context.log_target, root.root_context)
+        self.assertIsNot(left.left_context, right.right_context)
+        self.assertEqual("left", child.seen_side)
 
 
 class TestExecuteOrdering(unittest.TestCase):

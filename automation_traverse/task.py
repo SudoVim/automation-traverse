@@ -4,7 +4,6 @@ module pertaining to individual tasks
 
 import ast
 import collections
-import copy
 import datetime
 import pdb
 import traceback
@@ -16,7 +15,6 @@ from typing import (
     List,
     Literal,
     Mapping,
-    MutableMapping,
     Optional,
     Set,
     Tuple,
@@ -34,7 +32,7 @@ from automation_entities.context import (
 from typing_extensions import override
 
 from .asserter import DictAsserter
-from .context import SharedLogContext, TraverseContext
+from .context import TraverseContext
 from .emitters import Emitter, LogLevel
 
 TaskArgValue = Union[None, str, int, float, bool]
@@ -173,12 +171,15 @@ class Task(metaclass=TaskMeta):
     the :meth:`setup` method. When running tasks as a graph, each parent node
     will be run in turn, and its presented attributes will be transferred to
     its child nodes. In this way, we can retain the work done by the parent
-    node during its setup. The child logs through that parent's context, so
+    node during its setup. The child logs through that parent's context: a
+    :meth:`~automation_entities.context.Context.fork` whose
+    :attr:`~automation_entities.context.Context.log_target` is the parent, so
     a presented object stays on the context that created it. The child keeps
     its own config: a copy of the parent's config from when the child starts,
     with this task's :attr:`CONFIG_DEFAULTS` filled in where the parent has
-    no value. :meth:`set_config_filepath` changes only that copy. Config read
-    through a presented entity is the parent's config, not the child's.
+    no value. :meth:`set_config_filepath` changes only that copy and does not
+    write the file back. Config read through a presented entity is the
+    parent's config, not the child's.
 
     .. autoattribute:: args
     .. autoattribute:: teardown_stack
@@ -375,31 +376,38 @@ class Task(metaclass=TaskMeta):
         Log this task through *context* and keep a copy of its config.
 
         Emitters already attached to this task are added to *context*.
-        This task then logs through *context* and holds a config copied
-        from *context* at this moment. Keys in :attr:`CONFIG_DEFAULTS`
-        that the copy does not already have are filled in. Keys the copy
-        already has are left as they are, including values loaded from a
-        config file. Nothing is written back to *context*.
+        This task then logs through a :meth:`TraverseContext.fork` of
+        *context*. The fork's log target is *context* when *context* is
+        not itself a fork, and the span stack and emitters stay on that
+        target. The fork holds a config copied from *context* at this
+        moment. Keys in :attr:`CONFIG_DEFAULTS` that the copy does not
+        already have are filled in. Keys the copy already has are left
+        as they are, including values loaded from a config file. Nothing
+        is written back to *context*. The copy's file path starts unset.
 
         Presented entities stay on *context*. Config read through one of
         those entities is *context*'s config, not this task's copy.
-        :meth:`set_config_filepath` changes only this task's copy.
+        :meth:`set_config_filepath` reads into this task's copy and does
+        not write the file.
+        :meth:`automation_entities.context.Config.persist` writes after
+        that path is set.
         """
         if self.context is context:
             return
 
-        if (
-            isinstance(self.context, SharedLogContext)
-            and self.context.shared_context is context
-        ):
+        # Already forked from this context. A second call must not register
+        # the emitters again or rebuild the config copy.
+        if self.context.log_target is context and self.context is not context:
             return
 
-        for emitter in self.context.emitters:
+        for emitter in list(self.context.emitters):
             context.add_emitter(emitter)
 
-        config = copy.deepcopy(context.config)
-        _fill_missing(config, self.CONFIG_DEFAULTS)
-        self.context = SharedLogContext(context, config)
+        forked = cast(TraverseContext["Task"], context.fork())
+        forked.config.fill_missing(  # pyright: ignore[reportUnknownMemberType]
+            dict(self.CONFIG_DEFAULTS)
+        )
+        self.context = forked
 
     def patch_attrs(self, new_attrs: TaskAttributes) -> None:
         """
@@ -407,15 +415,14 @@ class Task(metaclass=TaskMeta):
 
         When a value has a ``context`` attribute and this task is not
         logging through a parent context, that attribute is set to this
-        task's :attr:`context`. When this task is logging through a parent
-        context, an entity that already has a context keeps it. A browser
-        opened in the parent's :meth:`setup` stays on the context that
-        opened it, and config read through that entity is the parent's
-        config, not the child's.
+        task's :attr:`context`. When this task is a fork, an entity that
+        already has a context keeps it. A browser opened in the parent's
+        :meth:`setup` stays on the context that opened it, and config read
+        through that entity is the parent's config, not the child's.
         """
         context = self.context
-        shares_parent = isinstance(context, SharedLogContext)
-        entity_context = context.shared_context if shares_parent else context
+        shares_parent = context.log_target is not context
+        entity_context = context.log_target if shares_parent else context
         for name, attr in new_attrs.items():
             if hasattr(attr, "context") and (
                 not shares_parent or getattr(attr, "context", None) is None
@@ -576,21 +583,6 @@ class Task(metaclass=TaskMeta):
     @override
     def __repr__(self) -> str:
         return self.__str__()
-
-
-def _fill_missing(dest: MutableMapping[Any, Any], defaults: Mapping[Any, Any]) -> None:
-    """Copy keys from *defaults* that *dest* does not already have."""
-    for key, value in defaults.items():
-        if key not in dest:
-            dest[key] = copy.deepcopy(value)
-            continue
-
-        current: Any = dest[key]
-        if isinstance(value, dict) and isinstance(current, dict):
-            _fill_missing(
-                cast("MutableMapping[Any, Any]", current),
-                cast("Mapping[Any, Any]", value),
-            )
 
 
 def args_from_str(string: str) -> TaskAttributes:

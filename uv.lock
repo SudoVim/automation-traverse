@@ -40,7 +40,7 @@ wheels = [
 
 [[package]]
 name = "automation-entities"
-version = "1.2.0"
+version = "1.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "requests" },
@@ -48,9 +48,9 @@ dependencies = [
     { name = "setuptools" },
     { name = "undetected-chromedriver" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/42/a3/f558368807e4c3b8e33d5c57cfd69463e27a88fe04ebb0ab00fc7dc7fbdb/automation_entities-1.2.0.tar.gz", hash = "sha256:f447846c3041d45e5aede5cb58518f17ae34056550fb620b8a74a086954ecae6", size = 28732, upload-time = "2026-12-16T14:50:23.738Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/52/41/d05f8bcf5fc31e4c96699824ab1b2ec8467891198ee77601c799c2a46229/automation_entities-1.3.0.tar.gz", hash = "sha256:b1dac3da27dcf904c370516cb19b936c499c51c64f6d5157cf57274f5dd1ebff", size = 33459, upload-time = "2026-12-17T00:33:47.765Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e8/82/fa91e925fe6a9cdb8e30f65a3475d762c938d4eed5b1e614c1411473bb1c/automation_entities-1.2.0-py3-none-any.whl", hash = "sha256:cf4b276a59673c699cd5c2a218fe84f537c3b9c9cefd28d7b95338a4f6fbddf9", size = 30277, upload-time = "2026-12-16T14:50:22.686Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/e8/225a10b2232ef7c6d071dd93c1883f8e18e58d01fec529e412c37c82c1e6/automation_entities-1.3.0-py3-none-any.whl", hash = "sha256:04af4d30588a60d854f05d2cd45b7fc7ed83d9e54e1b687d47fbea8156603f72", size = 34915, upload-time = "2026-12-17T00:33:46.332Z" },
 ]
 
 [[package]]
@@ -83,7 +83,7 @@ release = [
 
 [package.metadata]
 requires-dist = [
-    { name = "automation-entities", specifier = ">=1.2.0" },
+    { name = "automation-entities", specifier = ">=1.3.0" },
     { name = "colorama", specifier = ">=0.4.6" },
     { name = "types-colorama", specifier = ">=0.4.15.20260508" },
 ]

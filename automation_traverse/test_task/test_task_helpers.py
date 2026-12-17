@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, create_autospec
 from automation_entities.context import Config
 
 from ..asserter import DictAsserter
+from ..context import SharedLogContext
 from ..emitters import Emitter
 from ..task import Task, TaskSkip, args_from_str
 from .common import ChildTask, SuccessTask
@@ -103,7 +104,7 @@ class TestUseContext(unittest.TestCase):
 
         child.use_context(holder.context)
 
-        self.assertIs(holder.context, child.context.shared_context)
+        self.assertIs(holder.context, child.context.log_target)
         self.assertIsNot(holder.context, child.context)
         self.assertIsNot(holder.context.config, child.context.config)
         self.assertEqual("kept", child.context.config["overridden"])
@@ -193,6 +194,21 @@ class TestUseContext(unittest.TestCase):
             self.assertEqual(child_file, child.context.config.filepath)
             self.assertEqual("child", child.context.config["fromFile"])
             self.assertEqual("child_val", child.context.config["child_key"])
+
+
+class TestSharedLogContext(unittest.TestCase):
+    def test_logs_on_the_named_context(self) -> None:
+        holder = SuccessTask()
+        emitter = MagicMock()
+        holder.add_emitter(emitter)
+        shared = SharedLogContext(holder.context, holder.context.config)
+
+        shared.log_info("hello")
+
+        emitter.log_message.assert_called()
+        self.assertIs(holder.context, shared.log_target)
+        self.assertIs(holder.context.emitters, shared.emitters)
+        self.assertIs(holder.context.config, shared.config)
 
 
 class TestPatchAttrs(unittest.TestCase):

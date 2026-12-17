@@ -115,6 +115,9 @@ class MemoryEmitter(Emitter[T]):
     """
     :class:`Emitter` that keeps the bytes passed to :meth:`log_file`.
 
+    :attr:`supports_binary` is true, so a page screenshot written with
+    mode ``"wb"`` is kept here. A text emitter is not asked for that mode.
+
     Each call appends one :class:`FileRecord`. The key is the active
     task, the description, the extension, and the position among matches.
     :meth:`get` reads one record back. Pass the task to limit the match.
@@ -137,6 +140,9 @@ class MemoryEmitter(Emitter[T]):
     .. automethod:: get
     .. automethod:: log_file
     """
+
+    #: page screenshots and other binary artifacts are stored
+    supports_binary: bool = True
 
     #: files opened through :meth:`log_file`, in call order
     records: List[FileRecord]

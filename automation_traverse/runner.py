@@ -695,9 +695,10 @@ class RunnerNode:
         Context shared by the parents that actually run.
 
         The base :class:`Task` node is skipped during execution, so its
-        context never owns presented entities. When every real parent
-        already uses one context, the child logs through it and keeps a
-        copy of its config.
+        context never owns presented entities. Parents that are forks of
+        one log target count as one trail, even when the context objects
+        differ. The child forks the first of those contexts, so it logs
+        on that target and copies that parent's config.
         """
         contexts = [
             parent.task.context
@@ -707,12 +708,12 @@ class RunnerNode:
         if not contexts:
             return None
 
-        first = contexts[0]
+        target = contexts[0].log_target
         for context in contexts[1:]:
-            if context is not first:
+            if context.log_target is not target:
                 return None
 
-        return first
+        return contexts[0]
 
     def save_the_children(
         self,
