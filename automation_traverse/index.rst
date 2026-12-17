@@ -17,6 +17,9 @@ The main workflow is:
    the run succeeded, and each task's status and error text are on it.
    :class:`emitters.memory.MemoryEmitter` keeps the bytes written with
    ``log_file`` so they can be read after the call returns.
+   :meth:`runner.RunnerGraph.through_setup` runs one task through setup,
+   including its parents, and hands back the live task before ``run``.
+   Closing that task tears it and those parents down.
 4. For a batch of tasks, submit them with :meth:`manager.TaskManager.queue_task`
    and await :meth:`manager.TaskManager.run_until_idle`. A process that stays
    up uses :meth:`manager.TaskManager.start_runner`. A non-blocking source can

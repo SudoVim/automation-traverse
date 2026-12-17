@@ -203,6 +203,7 @@ class Task(metaclass=TaskMeta):
     .. automethod:: add_emitter
     .. automethod:: use_context
     .. automethod:: patch_attrs
+    .. automethod:: execute_setup
     .. automethod:: execute_run
     .. automethod:: execute_teardown
     .. automethod:: execute
@@ -431,6 +432,14 @@ class Task(metaclass=TaskMeta):
 
             self.__setattr__(name, attr)
 
+    def execute_setup(self, debug: bool = False, gather_debug: bool = True) -> None:
+        """
+        execute the task's setup only
+
+        ``run`` is not called. Failure handling matches :meth:`execute_run`.
+        """
+        self._execute_phases(debug=debug, gather_debug=gather_debug, run=False)
+
     def execute_run(self, debug: bool = False, gather_debug: bool = True) -> None:
         """
         execute the task's setup and run only
@@ -441,6 +450,15 @@ class Task(metaclass=TaskMeta):
         gather methods run before ``pdb.post_mortem``, so a blocked
         debugger does not skip collection.
         """
+        self._execute_phases(debug=debug, gather_debug=gather_debug, run=True)
+
+    def _execute_phases(self, debug: bool, gather_debug: bool, run: bool) -> None:
+        """
+        Run setup, and run when *run* is set.
+
+        Failure handling is shared by :meth:`execute_setup` and
+        :meth:`execute_run`.
+        """
         self.start_time = datetime.datetime.now()
         try:
             if self.SETUP_DEFINED:
@@ -449,7 +467,7 @@ class Task(metaclass=TaskMeta):
                 ):
                     self.setup()
 
-            if self.RUN_DEFINED:
+            if run and self.RUN_DEFINED:
                 with self.context.subcontext(
                     f"run {self}", log_level=LogLevel.PROCEDURE
                 ):

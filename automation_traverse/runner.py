@@ -201,6 +201,52 @@ class RunResult:
         return f"RunResult(success={self.success}, tasks=[{summary}])"
 
 
+class LiveTask:
+    """
+    A task that has finished setup and has not run.
+
+    :meth:`RunnerGraph.through_setup` returns this. Use it as a context
+    manager. The block receives :attr:`task`. Exiting calls :meth:`close`,
+    which tears that task down and tears down the parents setup brought up.
+    ``run`` is not called.
+
+    .. autoattribute:: task
+
+    .. automethod:: close
+    """
+
+    #: the task whose setup has finished
+    task: Task
+
+    _node: "RunnerNode"
+    _opts: RunOptions
+    _closed: bool
+
+    def __init__(self, node: "RunnerNode", opts: RunOptions) -> None:
+        self.task = node.task
+        self._node = node
+        self._opts = opts
+        self._closed = False
+
+    def close(self) -> None:
+        """
+        Tear the task down, then tear down the parents setup brought up.
+
+        A second call does nothing.
+        """
+        if self._closed:
+            return
+
+        self._closed = True
+        self._node.release_after_setup(self._opts)
+
+    def __enter__(self) -> Task:
+        return self.task
+
+    def __exit__(self, *args: Any) -> None:
+        self.close()
+
+
 class RunnerGraph:
     """
     Object for organizing tasks into a graph.
@@ -211,6 +257,7 @@ class RunnerGraph:
     .. automethod:: add_task
     .. automethod:: reset
     .. automethod:: run
+    .. automethod:: through_setup
     """
 
     #: the root task
@@ -301,6 +348,52 @@ class RunnerGraph:
         """
         if self.root is not None:
             self.root.reset(recursive=True)
+
+    def through_setup(
+        self, task: Task, opts: Optional["RunOptions"] = None
+    ) -> "LiveTask":
+        """
+        Run *task* through setup and return it still live.
+
+        Parents run to completion, including their ``run`` methods, and
+        their presented attributes are applied. *task* then runs
+        ``setup`` only. ``run`` has not been called, and nothing has been
+        torn down.
+
+        *task* has to be an instance already in this graph. The returned
+        :class:`LiveTask` tears *task* and those parents down when it is
+        closed. :attr:`RunOptions.between_tasks` stays a zero-argument
+        hook and is not used to pass the task out. It runs as nodes finish
+        during :meth:`LiveTask.close`, not while the task is still live.
+
+        ``failfast`` does not abort this call. A parent that fails leaves
+        its status on *task*, and close still tears the parents down.
+        """
+        opts = opts or RunOptions()
+        key = RunnerNode.generate_key(task)
+        node = self.all_nodes.get(key)
+        if node is None or node.task is not task:
+            raise ValueError(f"task {task} is not in this graph")
+
+        if node.complete or node.run_complete:
+            raise RuntimeError(
+                f"task {task} is already set up; reset the graph before setting it up again"
+            )
+
+        # A failing parent must not raise FinishRun before the caller can
+        # look at the task and close it.
+        setup_opts = RunOptions(
+            random_order=opts.random_order,
+            config_filepath=opts.config_filepath,
+            emitters=opts.emitters,
+            debug=opts.debug,
+            gather_debug=opts.gather_debug,
+            failfast=False,
+            rerun_failures=None,
+            between_tasks=opts.between_tasks,
+        )
+        _ = node.execute_run(opts=setup_opts, include_run=False)
+        return LiveTask(node, opts)
 
     def run(self, opts: Optional["RunOptions"] = None) -> RunResult:
         """
@@ -624,9 +717,15 @@ class RunnerNode:
         outstanding_nodes: Optional[Set["RunnerNode"]] = None,
         path: Optional[Set["RunnerNode"]] = None,
         opts: Optional["RunOptions"] = None,
+        *,
+        include_run: bool = True,
     ) -> Set["RunnerNode"]:
         """
         run this task only
+
+        *include_run* false runs setup and leaves the node up.
+        :meth:`release_after_setup` tears it down.
+        :meth:`RunnerGraph.through_setup` is the caller.
         """
         opts = opts or RunOptions()
 
@@ -678,9 +777,20 @@ class RunnerNode:
                 emitter.start_task(self.task)
 
             self.task.patch_attrs(self.run_attrs)
-            self.task.execute_run(debug=opts.debug, gather_debug=opts.gather_debug)
+            if include_run:
+                self.task.execute_run(debug=opts.debug, gather_debug=opts.gather_debug)
+            else:
+                self.task.execute_setup(
+                    debug=opts.debug, gather_debug=opts.gather_debug
+                )
 
-        self.update_status(opts)
+        if include_run:
+            self.update_status(opts)
+        else:
+            # The node is up, with run not started. Close tears it down.
+            # Do not propagate status to children or honor failfast here.
+            self.run_complete = True
+
         patch_dict(
             self.run_attrs,
             {
@@ -689,6 +799,21 @@ class RunnerNode:
             },
         )
         return outstanding_nodes
+
+    def release_after_setup(self, opts: Optional["RunOptions"] = None) -> None:
+        """
+        Tear down this node and the ancestors :meth:`execute_run` brought up.
+
+        The node itself is first, then parents, so a child releases what it
+        opened before the parent releases the entity it presented.
+        """
+        opts = opts or RunOptions()
+        if self.run_complete:
+            self.execute_teardown(opts)
+
+        for ancestor in list(self.reversed())[1:]:
+            if ancestor.run_complete:
+                ancestor.execute_teardown(opts)
 
     def _shared_parent_context(self) -> Optional[Any]:
         """
