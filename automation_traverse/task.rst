@@ -11,6 +11,7 @@ Classes
 
 .. autoclass:: Task
 .. autoclass:: TaskMeta
+.. autoclass:: TraceEntry
 .. autoclass:: gather_debug
 .. autoclass:: TaskSkip
    :show-inheritance:

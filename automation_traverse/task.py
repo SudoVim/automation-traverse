@@ -54,6 +54,45 @@ TaskStatus = Literal[
 ]
 
 
+class TraceEntry:
+    """
+    One mark recorded while a task was running.
+
+    :attr:`events` is the route list when :meth:`Task.checkpoint` was given
+    a browser and ``events=True``. Otherwise it is ``None``.
+    :attr:`detail` holds the keyword arguments passed to :meth:`Task.record`.
+
+    .. autoattribute:: name
+    .. autoattribute:: when
+    .. autoattribute:: events
+    .. autoattribute:: detail
+    """
+
+    #: name passed to :meth:`Task.record` or :meth:`Task.checkpoint`
+    name: str
+
+    #: when the entry was recorded
+    when: datetime.datetime
+
+    #: route events captured at a checkpoint, or ``None``
+    events: Optional[List[Dict[str, Any]]]
+
+    #: keyword arguments passed to :meth:`Task.record`
+    detail: Dict[str, Any]
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        events: Optional[List[Dict[str, Any]]] = None,
+        detail: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self.name = name
+        self.when = datetime.datetime.now()
+        self.events = None if events is None else list(events)
+        self.detail = dict(detail or {})
+
+
 class gather_debug:
     """
     descriptor/decorator used to denote a method that is necessary to run
@@ -62,6 +101,10 @@ class gather_debug:
     :meth:`Task.execute_run` calls these methods when ``gather_debug`` is
     set. That option does not enter pdb. ``debug=True`` drops into the
     debugger, and when both are set these methods run first.
+
+    :meth:`Task.checkpoint` runs these methods while the run is still on
+    a named state, including when the task has not failed. A checkpoint
+    does not enter pdb.
 
     .. autoattribute:: fcn
     """
@@ -163,9 +206,10 @@ class Task(metaclass=TaskMeta):
     are required to run this task with their associated default values. This
     ``dict`` will have the loaded configuration patched on top of it.
 
-    :attr:`responses` is an empty list on each instance. A subclass that
-    overrides ``__init__`` must call ``super().__init__`` so that list
-    exists.
+    :attr:`responses` is an empty list on each instance. :attr:`trace` is
+    too. A subclass that overrides ``__init__`` must call
+    ``super().__init__`` so both exist. :meth:`checkpoint` and
+    :meth:`record` append to :attr:`trace` while ``run`` is still going.
 
     The :attr:`PRESENTED_ATTRS` attribute defines attributes created during
     the :meth:`setup` method. When running tasks as a graph, each parent node
@@ -191,6 +235,8 @@ class Task(metaclass=TaskMeta):
     .. autoattribute:: error
     .. autoattribute:: error_text
     .. autoattribute:: responses
+    .. autoattribute:: trace
+    .. autoattribute:: checkpoint_name
 
     .. automethod:: get_config
     .. automethod:: set_config_filepath
@@ -203,6 +249,8 @@ class Task(metaclass=TaskMeta):
     .. automethod:: add_emitter
     .. automethod:: use_context
     .. automethod:: patch_attrs
+    .. automethod:: record
+    .. automethod:: checkpoint
     .. automethod:: execute_setup
     .. automethod:: execute_run
     .. automethod:: execute_teardown
@@ -264,6 +312,12 @@ class Task(metaclass=TaskMeta):
     #: overrides ``__init__`` must call ``super().__init__`` so this exists.
     responses: List[Dict[str, Any]]
 
+    #: marks recorded by :meth:`record` and :meth:`checkpoint`, oldest first
+    trace: List[TraceEntry]
+
+    #: checkpoint name while its :class:`gather_debug` methods run
+    checkpoint_name: Optional[str]
+
     # Instance this one was cloned from. TaskManager follows this after
     # RunnerNode.reset replaces the task that was queued.
     _cloned_from: Optional["Task"]
@@ -271,7 +325,7 @@ class Task(metaclass=TaskMeta):
     def __init__(self, args: Optional[TaskAttributes] = None) -> None:
         """
         A subclass that overrides this method must call ``super().__init__``
-        so :attr:`responses` exists.
+        so :attr:`responses` and :attr:`trace` exist.
         """
         self.args = args or {}
         self.teardown_stack = collections.deque()
@@ -285,6 +339,8 @@ class Task(metaclass=TaskMeta):
         self.status = None
         self.config = None
         self.responses = []
+        self.trace = []
+        self.checkpoint_name = None
         self._cloned_from = None
 
     def get_config(self, key: str, skip_empty: bool = True) -> Optional[Any]:
@@ -432,6 +488,67 @@ class Task(metaclass=TaskMeta):
 
             self.__setattr__(name, attr)
 
+    def record(
+        self,
+        name: str,
+        *,
+        events: Optional[List[Dict[str, Any]]] = None,
+        **detail: Any,
+    ) -> TraceEntry:
+        """
+        Append a trace entry taken while the task is running.
+
+        This does not run :class:`gather_debug` methods and does not enter
+        pdb. The entry stays on :attr:`trace` after the run, including when
+        the run succeeds. *events* is copied. *detail* is the keyword
+        arguments, stored on :attr:`TraceEntry.detail`.
+        """
+        entry = TraceEntry(name, events=events, detail=detail)
+        self.trace.append(entry)
+        return entry
+
+    def checkpoint(
+        self,
+        name: str,
+        browser: Any = None,
+        *,
+        events: bool = False,
+    ) -> TraceEntry:
+        """
+        Record *name* and run :class:`gather_debug` methods now.
+
+        The collectors run while the current entities are still on this
+        state, including when :attr:`status` is still unset and when the
+        run later succeeds. This does not enter pdb. ``debug=True`` on
+        :meth:`execute_run` still means the debugger, and only after a
+        failure. A checkpoint does not drop into pdb when a collector
+        raises; the error is logged and the run continues.
+
+        *browser*, when given, is asked for ``screenshot(name=name)``. The
+        PNG bytes go through that browser's context ``log_file`` when the
+        browser writes them there. ``WebBrowser.screenshot`` does.
+        Pass ``events=True`` to also store ``recorded_events()`` on the
+        trace entry. That call requires the page recorder to be installed.
+
+        Collectors can read :attr:`checkpoint_name` and the last
+        :attr:`trace` entry. The entry is appended before they run.
+        """
+        recorded: Optional[List[Dict[str, Any]]] = None
+        if browser is not None:
+            _ = browser.screenshot(name=name)
+            if events:
+                recorded = list(browser.recorded_events())
+
+        entry = self.record(name, events=recorded)
+        previous = self.checkpoint_name
+        self.checkpoint_name = name
+        try:
+            self._run_gather_debug(debug=False, require_status=False)
+        finally:
+            self.checkpoint_name = previous
+
+        return entry
+
     def execute_setup(self, debug: bool = False, gather_debug: bool = True) -> None:
         """
         execute the task's setup only
@@ -448,7 +565,9 @@ class Task(metaclass=TaskMeta):
         sets a status, and does not enter the debugger. It defaults to
         true. *debug* drops into pdb on failure. When both are set, the
         gather methods run before ``pdb.post_mortem``, so a blocked
-        debugger does not skip collection.
+        debugger does not skip collection. :meth:`checkpoint` runs those
+        methods earlier, while the run is still on a named state, and does
+        not enter pdb.
         """
         self._execute_phases(debug=debug, gather_debug=gather_debug, run=True)
 
@@ -497,17 +616,25 @@ class Task(metaclass=TaskMeta):
 
         self.time_taken += datetime.datetime.now() - self.start_time
 
-    def _run_gather_debug(self, debug: bool) -> None:
+    def _run_gather_debug(self, debug: bool, *, require_status: bool = True) -> None:
         """
         Run :class:`gather_debug` methods. A failure there is logged.
+
+        *require_status* skips the call when :attr:`status` is still unset.
+        A checkpoint passes false so the collectors see the current state
+        before the run has failed.
         """
-        if not self.DEBUG_FCNS or self.status is None:
+        if not self.DEBUG_FCNS:
+            return
+
+        if require_status and self.status is None:
             return
 
         try:
             for fcn in self.DEBUG_FCNS:
+                where = f" at {self.checkpoint_name}" if self.checkpoint_name else ""
                 with self.context.subcontext(
-                    f"gather_debug {self} {fcn.fcn.__qualname__}",
+                    f"gather_debug {self} {fcn.fcn.__qualname__}{where}",
                     log_level=LogLevel.PROCEDURE,
                 ):
                     fcn(self)
