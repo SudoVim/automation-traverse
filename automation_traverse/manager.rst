@@ -202,6 +202,74 @@ yield classes marked ``ON_DEMAND``; the default walk leaves those out:
 ``config_filepath`` when the tasks read configuration through
 :meth:`~automation_traverse.task.Task.get_config`.
 
+One on-demand task for several targets
+======================================
+
+Use the job's target slug to select a factory in ``run``. Each factory
+returns the same interface. Add a store by registering its factory.
+Keep the interface, shared constants and precondition checks in a common
+module. To avoid circular imports, let the worker import the store
+implementations and build the registry. Each store imports only the
+common module.
+
+.. code-block:: python
+
+   from collections.abc import Callable, Mapping
+   from contextvars import ContextVar
+   from typing import Protocol
+
+   from automation_traverse.task import Task
+
+   class Browser(Protocol):
+       def lookup(self, sku: str) -> str: ...
+       def quit(self) -> None: ...
+
+   Factories = Mapping[str, Callable[[], Browser]]
+   factories: ContextVar[Factories] = ContextVar("factories")
+
+   class Lookup(Task):
+       ON_DEMAND = True
+       ARGUMENTS = {"store": "", "sku": ""}
+
+       def run(self) -> None:
+           factory = factories.get()[self.args["store"]]
+           browser = factory()
+           self.add_teardown(browser.quit)
+           self.log_response({"item": browser.lookup(self.args["sku"])})
+
+Install the registry before starting the batch, as in
+:ref:`automation_traverse-shared-session`. In a routing test, inject a mock
+factory for **each** store. Routing on the slug also works when both
+factories return the same mock type. A missing key fails the job instead
+of falling back to a live browser.
+
+.. code-block:: python
+
+   import asyncio
+   from unittest.mock import Mock
+
+   from automation_traverse.manager import TaskManager
+   from automation_traverse.runner import RunOptions
+
+   async def check_routing() -> None:
+       north, south = Mock(), Mock()
+       north.return_value.lookup.return_value = "apple"
+       south.return_value.lookup.return_value = "pear"
+       token = factories.set({"north": north, "south": south})
+       try:
+           manager = TaskManager()
+           jobs = [
+               manager.queue_task(Lookup({"store": store, "sku": "42"}))
+               for store in ("north", "south")
+           ]
+           await manager.run_until_idle(RunOptions())
+           assert jobs[0].response == [{"item": "apple"}]
+           assert jobs[1].response == [{"item": "pear"}]
+       finally:
+           factories.reset(token)
+
+   asyncio.run(check_routing())
+
 Classes
 =======
 
