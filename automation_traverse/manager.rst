@@ -27,12 +27,23 @@ from the batch has finished: follow-up tasks queued from ``run`` are included.
 :attr:`TaskTracker.task` then carries
 :attr:`~automation_traverse.task.Task.status`, ``error``, and ``error_text``.
 Awaiting the tracker waits on the same completion as :attr:`TaskTracker.done`.
-A dict passed to :meth:`~automation_traverse.task.Task.log_response` is
-appended to :attr:`~automation_traverse.task.Task.responses` and delivered
-to the emitters on :class:`~automation_traverse.runner.RunOptions`.
-:attr:`TaskTracker.response` is that list. Pass ``meta`` to
-:meth:`TaskManager.queue_task` to attach caller data. It is stored on
-:attr:`TaskTracker.meta` and is not interpreted.
+
+Pass inputs the task needs to its constructor. For example, the
+``StoreEntry`` task below reads ``self.args["url"]`` in ``run``. The page
+number is for the caller, so the index task passes it to
+:meth:`TaskManager.queue_task` as ``meta``. The manager keeps that value on
+:attr:`TaskTracker.meta` for ``on_done`` and never passes it to ``run``.
+
+The manager ignores the return value of ``run``. To get a result in
+``on_done``, check ``tracker.task.status`` first. There are two ways to
+pass a result back.
+
+* Call :meth:`~automation_traverse.task.Task.log_response` for each dict
+  the emitters should receive. :attr:`TaskTracker.response` lists those
+  dicts in call order.
+* For a result only the caller needs, set an attribute on the task in
+  ``run``. Read it from ``tracker.task``, the instance that finished. For
+  example, ``IndexCatalog`` saves the store trackers in ``self.entries``.
 
 :meth:`TaskManager.run_until_idle` and :meth:`TaskManager.start_runner` copy
 the options they are given and leave that object unchanged. The copy calls
@@ -105,18 +116,17 @@ this manager has already pruned.
 The worker below indexes a catalog. The index task submits one store task per
 page, with the page number as ``meta``. The caller waits until the index
 task and those store tasks have finished, then reads each store task's
-response from its tracker.
+response from its tracker. As each task finishes, the callback prints the
+number of entries queued or the page and URL stored.
 
 .. code-block:: python
 
    import asyncio
 
    from automation_traverse.emitters.terminal import TerminalEmitter
-   from automation_traverse.manager import TaskManager
+   from automation_traverse.manager import TaskManager, TaskTracker
    from automation_traverse.runner import RunOptions
    from automation_traverse.task import RUN_SUCCESS, Task
-
-   manager = TaskManager()
 
 
    class StoreEntry(Task):
@@ -146,10 +156,22 @@ response from its tracker.
                                "published": "2026-01-01",
                            }
                        ),
-                       {"page": page},
+                       meta={"page": page},
                    )
                )
            self.log_response({"pages": self.args["page_limit"]})
+
+
+   def on_done(tracker: TaskTracker) -> None:
+       if tracker.task.status != RUN_SUCCESS:
+           return
+       if isinstance(tracker.task, IndexCatalog):
+           print("Entries queued:", len(tracker.task.entries))
+       elif isinstance(tracker.task, StoreEntry):
+           print("Stored page", tracker.meta["page"], tracker.response[0]["url"])
+
+
+   manager = TaskManager(on_done=on_done)
 
 
    async def main() -> None:
