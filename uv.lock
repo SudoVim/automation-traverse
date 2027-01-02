@@ -40,17 +40,18 @@ wheels = [
 
 [[package]]
 name = "automation-entities"
-version = "1.3.0"
+version = "1.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "requests" },
     { name = "selenium" },
     { name = "setuptools" },
     { name = "undetected-chromedriver" },
+    { name = "websocket-client" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/52/41/d05f8bcf5fc31e4c96699824ab1b2ec8467891198ee77601c799c2a46229/automation_entities-1.3.0.tar.gz", hash = "sha256:b1dac3da27dcf904c370516cb19b936c499c51c64f6d5157cf57274f5dd1ebff", size = 33459, upload-time = "2026-12-17T00:33:47.765Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5d/74/93f1aa8aa3af12cec19fe0829285e88fd72f814555aacd0f10f0c6e3e6a9/automation_entities-1.4.0.tar.gz", hash = "sha256:1c8fa611fed9d955a441309c1697b2b6d01b570986d252a1395f6e55a87aa35f", size = 37585, upload-time = "2026-12-22T01:04:00.346Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f9/e8/225a10b2232ef7c6d071dd93c1883f8e18e58d01fec529e412c37c82c1e6/automation_entities-1.3.0-py3-none-any.whl", hash = "sha256:04af4d30588a60d854f05d2cd45b7fc7ed83d9e54e1b687d47fbea8156603f72", size = 34915, upload-time = "2026-12-17T00:33:46.332Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/28/0c252d63e8d071c1126f886a086a55128aa873e4554cab4bbfad8df58177/automation_entities-1.4.0-py3-none-any.whl", hash = "sha256:21787c1eb9140d413335dd5f896b8fd4d3cebdadcb8ee3179f43209495e84de0", size = 38924, upload-time = "2026-12-22T01:03:59.267Z" },
 ]
 
 [[package]]
@@ -122,14 +123,14 @@ wheels = [
 
 [[package]]
 name = "basedpyright"
-version = "1.40.2"
+version = "1.40.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "nodejs-wheel-binaries" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3a/36/1cf637b15704e4c1f09f8bcc48ab3bfaff089e7466565bd34d8d1dcc03e9/basedpyright-1.40.2.tar.gz", hash = "sha256:d4db36d095230379acc66c7e5fba7e4b50ca902f6e803d696782dd031cb8d7d7", size = 25559682, upload-time = "2026-10-04T11:28:30.415Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ef/81/be5191b13172345ccc2051a15c850a646c827c19bd52bbeba027ff14610d/basedpyright-1.40.3.tar.gz", hash = "sha256:f8edcf70d7b0b22c2d15a0adf93fc5638b321b56fce9edb4514132c20cccc07b", size = 25613696, upload-time = "2026-12-23T11:52:53.767Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/de/53/0031b22e118264a57a3b64dfc0c8f0659b81af5bccd419ac62933013c601/basedpyright-1.40.2-py3-none-any.whl", hash = "sha256:3a53aeb93a86675ded0e12bc27bd8476c1742356de07ad8cab67bff18110c690", size = 13694487, upload-time = "2026-10-04T11:28:26.271Z" },
+    { url = "https://files.pythonhosted.org/packages/95/53/2dcb03b2e94448588a1df2c37538426b543478c195d9a6e5814bd03375da/basedpyright-1.40.3-py3-none-any.whl", hash = "sha256:ead5357f9b30f372479ef0f281d2cd386275a109d14f3ed1bfafff37dd5ed718", size = 13749137, upload-time = "2026-12-23T11:52:50.993Z" },
 ]
 
 [[package]]
@@ -1793,11 +1794,11 @@ wheels = [
 
 [[package]]
 name = "types-colorama"
-version = "0.4.15.20260508"
+version = "0.4.15.20261216"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/be/d5/4870d88c6c87adf786ef33d674cbf82b3a2d5fcbe6deec29282cff80e8b3/types_colorama-0.4.15.20260508.tar.gz", hash = "sha256:3a8916039e57452bd21f57e674e1f221ca9e4f319893c5e3bbd37b845c27d8e6", size = 10638, upload-time = "2026-05-08T04:47:14.593Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ef/95/582868a0fb6e03e93f1576f3e296a6a07171afa7bcca91d5c26ee1265b4d/types_colorama-0.4.15.20261216.tar.gz", hash = "sha256:adc5c63dc3942cc4b45cdae832b87f25ec629998660937316e73321b0d7c20bb", size = 10782, upload-time = "2026-12-16T12:57:44.331Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/56/33/a3449e3e93c43861b92d0a93ed4ea5505756463e507625812cfb29c91c7a/types_colorama-0.4.15.20260508-py3-none-any.whl", hash = "sha256:b0c39908a3e5171ef1f8bf3d59fae082e9eaff3a19ca49b6d640b83f78cff61c", size = 10755, upload-time = "2026-05-08T04:47:13.761Z" },
+    { url = "https://files.pythonhosted.org/packages/08/26/fb27a0bb86b4fb48c07ee53f0da3f9761b05d0fd99348f33b7ac38491650/types_colorama-0.4.15.20261216-py3-none-any.whl", hash = "sha256:f86423895475e256667cc354c38d223815f85db52e9de420dc4a2897d5284d4c", size = 10789, upload-time = "2026-12-16T12:57:43.676Z" },
 ]
 
 [[package]]
